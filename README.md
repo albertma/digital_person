@@ -610,7 +610,7 @@ digital-person benchmark --character holmes_canon_v1 --compare --repeat 3
 - ✅ **Web 客户端**：FastAPI + 零构建单页前端，六个页面（对话流式 / 故事演绎 / 人物卡 / 事件流 / 资料库 / 审核台），依赖仅 3.4 MB
 - ✅ 真实模型接入：OpenAI 兼容 + Anthropic Provider、环境变量自动探测、CLI
 - ✅ 人物保真度评测：评测集自动派生、四类用例、十项指标、报告导出、**对照组实验 + 配对 t 检验**
-- ✅ 609 项测试通过（全部离线）
+- ✅ 612 项测试通过（全部离线）
 - ✅ 分发：前端资源随 wheel 分发（`package-data`）+ PyInstaller 单文件可执行（16 MB）
 - ✅ **Electron 桌面客户端**：主进程拉起 backend、跨语言注入契约、按架构隔离打包（.app / .exe / AppImage）
 - ⬜ 前端界面（移动端优化）

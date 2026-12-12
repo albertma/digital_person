@@ -32,6 +32,7 @@
   <button class="tab" data-tab="story">故事演绎</button>
   <button class="tab" data-tab="events">事件流</button>
   <button class="tab" data-tab="review">审核台</button>
+  <button class="tab" data-tab="models">模型配置</button>
 </nav>
 
 <main>
@@ -475,6 +476,59 @@
         订阅 IS-06 实时事件总线：对话、故事演绎、OOC 标记都在这里出现。
       </p>
       <div id="eventLog" class="event-log"></div>
+    </div>
+  </section>
+
+  <!-- ══════════ 模型配置（只展示说明，不在页面收密钥） ══════════ -->
+  <section id="tab-models" class="panel">
+    <div class="content wide">
+      <h3>大模型 API 配置</h3>
+      <p class="side-note wide-note">
+        当前生效的模型显示在右上角「模型 …」。<b>页面不接收密钥</b>——
+        在启动后端之前用环境变量配置（或在项目根目录的 <code>.env</code> 里写），
+        然后重启应用才会生效。
+      </p>
+
+      <div class="form-block">
+        <h4>MiniMax（OpenAI 兼容）</h4>
+        <table class="cfg-table">
+          <tr><th>API Key</th><td><code>MINIMAX_API_KEY</code>（或 <code>MINIMAX_CN_API_KEY</code>）</td></tr>
+          <tr><th>Base URL</th><td><code>MINIMAX_BASE_URL</code> / <code>MINIMAX_CN_BASE_URL</code>；默认 <code>https://api.minimaxi.com/v1</code>（已带 <code>/v1</code>，不要再加一层）</td></tr>
+          <tr><th>模型</th><td><code>MINIMAX_MODEL</code>；默认 <code>MiniMax-M4</code></td></tr>
+        </table>
+      </div>
+
+      <div class="form-block">
+        <h4>智谱 GLM / ZAI</h4>
+        <table class="cfg-table">
+          <tr><th>API Key</th><td><code>ZHIPU_API_KEY</code>（或 <code>GLM_API_KEY</code>）</td></tr>
+          <tr><th>Base URL</th><td><code>ZHIPU_BASE_URL</code> / <code>GLM_BASE_URL</code>；默认 <code>https://open.bigmodel.cn/api/paas/v4</code></td></tr>
+          <tr><th>模型</th><td><code>ZHIPU_MODEL</code>（或 <code>GLM_MODEL</code>）；默认 <code>glm-5.3</code></td></tr>
+        </table>
+      </div>
+
+      <div class="form-block">
+        <h4>用哪一家</h4>
+        <p class="side-note">
+          两把钥匙都在时，用 <code>LLM_PROVIDER=minimax</code> 或
+          <code>LLM_PROVIDER=zhipu</code> 指定；不设则按内置顺序探测
+          （Anthropic → DeepSeek → MiniMax → 智谱 → OpenAI 兼容）。
+        </p>
+        <p class="side-note">
+          命令行也可临时覆盖：
+          <code>digital-person --model MiniMax-M4 --base-url https://api.minimaxi.com/v1 --api-key … ui</code>。
+          base-url 里含 <code>minimax</code> / <code>zhipu</code> 时会锁定对应厂商，
+          避免多把钥匙时选错。
+        </p>
+      </div>
+
+      <div class="form-block">
+        <h4>额度提示</h4>
+        <p class="side-note">
+          遇到 <code>429</code>（Token Plan 用量上限）或 <code>402</code>（余额不足）时，
+          把 <code>LLM_PROVIDER</code> 切到另一家后重启即可；当前生效模型看右上角徽标。
+        </p>
+      </div>
     </div>
   </section>
 

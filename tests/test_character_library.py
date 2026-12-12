@@ -809,14 +809,15 @@ def test_merge_apply_keeps_existing_and_adds_new(app):
 
     merged = app.cards.get(cid)
     assert merged.meta.version != before_version, "版本号应该递增"
-    before_titles = {c.title for c in before_cases}
+    # 「《X》是他亲手办下的案子」这种套模板条目归并成一条，
+    # 书名收进 detail——不是把 5 行同款文案原样并进人物卡。
+    cases = merged.experience.known_cases
+    collapsed = [c for c in cases if "案子" in c.title]
+    assert len(collapsed) == 1, [c.title for c in cases]
     for c in before_cases:
-        assert c.title in {m.title for m in merged.experience.known_cases}, (
-            "原有案例不能丢"
-        )
-    assert before_titles
-    # 新抽到的案例应该进来了
-    assert len(merged.experience.known_cases) > len(before_cases)
+        assert c.title in collapsed[0].detail, f"原案例 {c.title} 丢了"
+    # 新抽到的案例仍要进来
+    assert any("典型案例" in c.title for c in cases)
     # 证据还得在
     assert merged.evidence_coverage() > 0
 
@@ -1094,6 +1095,70 @@ async def test_merge_card_reruns_synthesis_after_merge(app):
     assert trait.note == "判断先于表态", "复现章数不该进人物卡"
     # 归并改了标题也不丢原文依据——靠 sources 回填
     assert trait.evidence and trait.evidence[0].quote == "先看证据"
+
+
+async def test_merge_collapses_worldview_meta_and_placeholders(app):
+    """三观收敛成一段：去掉「由《X》原文归纳得出」和「X 的说明」占位。"""
+    card = app.cards.get("poirot_canon_v1").model_copy(deep=True)
+    card.worldview.worldview = (
+        "案件是人心的问题；真相存在于每个人的欲望与谎言之中。\n"
+        "赫尔克里·波洛 Hercule Poirot的世界观：由《东方快车谋杀案》相关原文片段归纳得出。\n"
+        "表象之下必有真相：表象之下必有真相的说明"
+    )
+    card.worldview.values = (
+        "公正但有人情；理解甚至同情真正的罪犯，同时绝不放过他们。\n"
+        "赫尔克里·波洛 Hercule Poirot的价值观：由《东方快车谋杀案》相关原文片段归纳得出。\n"
+        "证据优先于结论：证据优先于结论的说明"
+    )
+    card.worldview.life_philosophy = (
+        "与秩序井然、把握一切为美；从容不迫地解决难题。\n一步一步来的说明"
+    )
+    facts = [
+        ExtractedFact(
+            fact_id="meta_worldview",
+            character_id=card.meta.character_id,
+            category="worldview",
+            title="赫尔克里·波洛的世界观",
+            detail="由《东方快车谋杀案》相关原文片段归纳得出。",
+            source_kind="library",
+        )
+    ]
+
+    merged, _ = await app.library.merge_card(card, facts)
+    w = merged.worldview
+    for text in (w.worldview, w.values, w.life_philosophy):
+        assert "\n" not in text
+        assert "归纳得出" not in text
+        assert "的说明" not in text
+    assert "案件是人心的问题" in w.worldview
+    assert "表象之下必有真相" in w.worldview
+    assert "公正但有人情" in w.values
+    assert "证据优先于结论" in w.values
+    assert "一步一步来" in w.life_philosophy
+
+
+async def test_merge_deduplicates_templated_cases(app):
+    """经验栏不要把「同模板的案子 + 典型案例元信息」原样铺开。"""
+    card = app.cards.get("poirot_canon_v1").model_copy(deep=True)
+    facts = [
+        ExtractedFact(
+            fact_id="meta_case",
+            character_id=card.meta.character_id,
+            category="case",
+            title="赫尔克里·波洛的典型案例",
+            detail="由《东方快车谋杀案》相关原文片段归纳得出。",
+            source_kind="library",
+        )
+    ]
+
+    merged, _ = await app.library.merge_card(card, facts)
+    cases = merged.experience.known_cases
+    collapsed = [c for c in cases if "案子" in c.title]
+    assert len(collapsed) == 1, [c.title for c in cases]
+    for book in ("东方快车谋杀案", "罗杰疑案", "尼罗河上的惨案", "ABC 谋杀案"):
+        assert book in collapsed[0].detail
+    # 「典型案例」只是对同书案例的说明，不该再占一行
+    assert not any("典型案例" in c.title for c in cases)
 
 
 def test_profile_is_not_a_saved_dimension_group():

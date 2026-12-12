@@ -1127,6 +1127,20 @@ def test_scan_block_dom_exists(client):
     assert 'id="btnSaveScan"' not in html
 
 
+def test_model_settings_tab_documents_both_providers(client):
+    """「模型配置」Tab 只展示说明，不在页面收模型 API Key。"""
+    html = client.get("/").text
+    assert 'data-tab="models"' in html
+    assert 'id="tab-models"' in html
+    for needle in (
+        "MINIMAX_API_KEY", "ZHIPU_API_KEY", "LLM_PROVIDER",
+        "MiniMax-M4", "glm-5.3",
+    ):
+        assert needle in html, f"模型配置未说明：{needle}"
+    # 页面里只有 Web 客户端的 API Key，不应有模型密钥输入框
+    assert 'id="modelApiKey"' not in html
+
+
 def test_merge_preview_and_apply_endpoints(client):
     """人物卡 detail 页的「合并到人物卡」：预览 + 确认写入。"""
     cid = "holmes_canon_v1"
@@ -1186,8 +1200,12 @@ def test_merge_preview_and_apply_endpoints(client):
     res = client.get(f"/api/library/characters/{cid}", headers=HEADERS)
     after = res.json()["card"]
     assert after["meta"]["version"] != before_version
+    # 经验栏只保留一条归并后的案例，书名收进 detail
+    cases = after["experience"]["known_cases"]
+    collapsed = [c for c in cases if "案子" in c["title"]]
+    assert len(collapsed) == 1, [c["title"] for c in cases]
     for c in before_cases:
-        assert c in after["experience"]["known_cases"]
+        assert c["title"] in collapsed[0]["detail"]
 
 
 def test_merge_preview_requires_published_card(client):

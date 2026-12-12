@@ -1184,23 +1184,32 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
                     ),
                 )
             )
+        known_cases = _collapse_templated_cases(
+            _merged_cases(
+                raw.known_cases, card.experience.known_cases, fact_titles
+            )
+        )
         merged.experience = merged.experience.model_copy(
             update={
                 "timeline": timeline or list(card.experience.timeline),
-                "known_cases": _merged_cases(
-                    raw.known_cases, card.experience.known_cases, fact_titles
-                ),
+                "known_cases": known_cases,
             }
         )
 
         # ── 三观 ──
         merged.worldview = merged.worldview.model_copy(
             update={
-                "worldview": _clean_detail(raw.worldview) or _clean_detail(merged.worldview.worldview),
-                "values": _clean_detail(raw.values) or _clean_detail(merged.worldview.values),
+                "worldview": (
+                    _collapse_viewpoint(raw.worldview, "世界观")
+                    or _collapse_viewpoint(merged.worldview.worldview, "世界观")
+                ),
+                "values": (
+                    _collapse_viewpoint(raw.values, "价值观")
+                    or _collapse_viewpoint(merged.worldview.values, "价值观")
+                ),
                 "life_philosophy": (
-                    _clean_detail(raw.life_philosophy)
-                    or _clean_detail(merged.worldview.life_philosophy)
+                    _collapse_viewpoint(raw.life_philosophy, "人生观")
+                    or _collapse_viewpoint(merged.worldview.life_philosophy, "人生观")
                 ),
             }
         )
@@ -1802,6 +1811,9 @@ def _labelled(label: str, text: str | None) -> list[str]:
     """
     if not text:
         return []
+    # 字段里若有多行（历史合并留下的元信息 / 占位行），压成人提示里的
+    # 一行，否则「现有内容」的列表解析会在第一行之后断掉。
+    text = re.sub(r"\s*\n\s*", "；", text.strip())
     return [f"{label}：{text}"]
 
 
@@ -1813,6 +1825,46 @@ _RECURENCE_RE = re.compile(r"（复现于[^）]*章）")
 def _clean_detail(text: str | None) -> str:
     """去掉过程性标注（复现章数），只留内容本身。"""
     return _RECURENCE_RE.sub("", text or "").strip()
+
+
+_META_VIEW_RE = re.compile(r"由《[^》]+》相关原文片段归纳得出")
+
+
+def _collapse_viewpoint(text: str | None, label: str) -> str:
+    """把三观字段收敛成一段话，去掉元信息和「X：X的说明」占位。
+
+    library 通道会产出「某某的世界观：由《某书》原文片段归纳得出」这类事实，
+    那是**出处说明**，不是世界观本身；逐章归纳又常留下
+    「表象之下必有真相：表象之下必有真相的说明」这种占位标题。
+    两者都不能当成一条独立的三观结论留在卡上。
+    """
+    if not text:
+        return ""
+    parts: list[str] = []
+    for line in str(text).splitlines():
+        line = line.strip()
+        if not line or _META_VIEW_RE.search(line):
+            continue
+        line = re.sub(rf"^{re.escape(label)}：", "", line)
+        for part in re.split(r"[；;]", line):
+            part = part.strip().strip("。")
+            if not part:
+                continue
+            if "：" in part:
+                head, detail = part.split("：", 1)
+                head, detail = head.strip(), detail.strip()
+                if detail == head or detail == f"{head}的说明":
+                    part = head  # 只有标题的占位：留标题，丢掉「的说明」
+                elif detail.startswith(head):
+                    part = detail
+            if part.endswith("的说明"):
+                part = part[: -len("的说明")].strip()
+            if part and part not in parts:
+                parts.append(part)
+    if not parts:
+        return ""
+    tail = "" if parts[-1].endswith(("。", "！", "？")) else "。"
+    return "；".join(parts) + tail
 
 
 def _strip_chain_annotations(chain: str) -> tuple[str, list[str]]:
@@ -2032,6 +2084,61 @@ def _merged_cases(
             )
         )
     return out or list(existing)
+
+
+#: library 通道抽「案例」时会产出一条元信息：
+#: 「典型案例：由《X》相关原文片段归纳得出。」
+#: 它不是新案例，只是对同书那条案例的说明——直接并进卡片就成了重复条目。
+_META_CASE_RE = re.compile(r"由《([^》]+)》相关原文片段归纳得出")
+_BOOK_RE = re.compile(r"《([^》]+)》")
+
+
+def _collapse_templated_cases(cases: list[CaseStudy]) -> list[CaseStudy]:
+    """把「《书名》是他亲手办下的案子」这类套模板的条目归并成一条。
+
+    人物卡里常有一串只有书名不同的案例（福尔摩斯 / 波洛的示例卡就是如此），
+    再并进一条「典型案例：由《某书》原文归纳得出」的元信息。
+    输出的是**一条**案例，书名合并进 detail，原文依据全部保留。
+    """
+    groups: dict[str, list[CaseStudy]] = {}
+    meta: list[tuple[str, CaseStudy]] = []
+    plain: list[CaseStudy] = []
+    for case in cases:
+        detail = case.detail or ""
+        m = _META_CASE_RE.search(detail)
+        if m and "案例" in (case.title or ""):
+            meta.append((m.group(1), case))
+            continue
+        if "《" not in detail:
+            plain.append(case)
+            continue
+        template = _BOOK_RE.sub("《书》", detail)
+        groups.setdefault(template, []).append(case)
+
+    out: list[CaseStudy] = list(plain)
+    consumed: set[str] = set()
+    for template, items in groups.items():
+        if len(items) < 2:
+            out.extend(items)
+            continue
+        books: list[str] = []
+        evidence: list[Evidence] = []
+        for case in items:
+            for book in _BOOK_RE.findall(case.detail or ""):
+                if book not in books:
+                    books.append(book)
+                consumed.add(book)
+            for e in case.evidence:
+                if not any(x.quote == e.quote for x in evidence):
+                    evidence.append(e)
+        title = template.replace("《书》", "").strip("。 ")
+        title = title.removeprefix("是").strip() or "典型案例"
+        out.append(
+            CaseStudy(title=title, detail="、".join(books), evidence=evidence)
+        )
+    # 元信息里的书已经被归并条目收下 → 不再单独占一行
+    out.extend(case for book, case in meta if book not in consumed)
+    return out
 
 
 def _merged_names(items: list[str], existing: list[str]) -> list[str]:
