@@ -6,13 +6,6 @@
 详见 `docs/character-scan-design.md`。
 """
 
-from digital_person.core.bu.character_scan.character_scan_base import (
-    CoverageBase,
-    EventLedgerBase,
-    PresenceIndexBase,
-    SceneSegmenterBase,
-    TraitInducerBase,
-)
 from digital_person.core.bu.character_scan.coverage import CoverageReporter
 from digital_person.core.bu.character_scan.event_ledger import EventLedger
 from digital_person.core.bu.character_scan.presence_index import (
@@ -23,19 +16,12 @@ from digital_person.core.bu.character_scan.presence_index import (
     index_presence,
 )
 from digital_person.core.bu.character_scan.scene_segmenter import segment_scenes
-from digital_person.core.bu.character_scan.character_scan import ScanPipeline
 from digital_person.core.bu.character_scan.trait_inducer import TraitInducer
 
 __all__ = [
-    "CoverageBase",
     "CoverageReporter",
     "EventLedger",
-    "EventLedgerBase",
-    "PresenceIndexBase",
-    "ScanPipeline",
-    "SceneSegmenterBase",
     "TraitInducer",
-    "TraitInducerBase",
     "build_aliases",
     "detect_value_marker",
     "find_mentions",

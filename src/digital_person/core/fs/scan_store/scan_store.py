@@ -54,13 +54,7 @@ __all__ = [
     "row_to_character_scene",
     "row_to_event",
     "row_to_scene",
-    "scan_ddl",
 ]
-
-
-def scan_ddl() -> str:
-    """本模块的全部 DDL（按建表顺序）。"""
-    return MATERIAL_SCENES_DDL + CHARACTER_SCENES_DDL + CHARACTER_EVENTS_DDL
 
 
 def migrate_digest_cache_key(connection: ConnectionBase) -> None:

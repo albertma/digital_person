@@ -19,7 +19,6 @@ from digital_person.core.fs.database.scan_model import (
 from digital_person.core.fs.database.scan_repo import ScanRepo
 from digital_person.core.fs.scan_store.scan_store import (
     ScanStore,
-    scan_ddl,
     scan_migrations,
 )
 from digital_person.core.fs.scan_store.scan_store_base import ScanStoreBase
@@ -39,6 +38,5 @@ __all__ = [
     "row_to_character_scene",
     "row_to_event",
     "row_to_scene",
-    "scan_ddl",
     "scan_migrations",
 ]

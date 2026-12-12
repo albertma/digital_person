@@ -53,7 +53,6 @@ BU_MODULES = {
     "review": "BU-11",
     "story_scenario": "BU-12",
     "character_library": "BU-13",
-    "character_scan": "BU-16",
     "chapter_profile": "BU-17",
 }
 

@@ -306,16 +306,6 @@ class ScanJob(BaseModel):
     finished_at: str = ""
 
 
-class ScanDimension(BaseModel):
-    """扫描的一个维度——与人物卡的六个大类同名。"""
-
-    key: str = Field(..., description="维度 key，如 trait / experience")
-    label: str = Field(..., description="显示名，如「性格」")
-    fact_category: str = Field(
-        ..., description="落到 material_facts 的哪个 category"
-    )
-
-
 #: 深度扫描的归纳维度 → 显示名。
 #:
 #: 与人物卡的六个大类同名，但比人物卡多一层：

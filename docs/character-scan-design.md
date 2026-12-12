@@ -58,7 +58,6 @@ src/digital_person/core/fs/scan_store/
     scan_store.py          门面 + 迁移钩子
     __init__.py            再导出表定义与仓储
 src/digital_person/core/bu/character_scan/
-    character_scan_base.py 抽象契约
     scene_segmenter.py     Stage ① 章节/场景切分（纯规则）
     presence_index.py      Stage ② 出场索引 + 对话归属 + 价值信号（纯规则）
     event_ledger.py        Stage ③ 事件账本（LLM）
