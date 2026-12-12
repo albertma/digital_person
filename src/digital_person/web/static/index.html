@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数字人物 · Digital Person</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">◆</span>
+    <div>
+      <h1>数字人物</h1>
+      <p class="sub">从文学作品中蒸馏的人物 · 与读者互动 · 共同演绎新故事</p>
+    </div>
+  </div>
+  <div class="topbar-right">
+    <span id="modelBadge" class="badge">模型加载中…</span>
+    <label class="key-field" id="keyField">
+      API Key
+      <input id="apiKey" type="password" value="dev-key" spellcheck="false">
+    </label>
+  </div>
+</header>
+
+<nav class="tabs">
+  <button class="tab active" data-tab="cards">人物卡</button>
+  <button class="tab" data-tab="materials">资料库</button>
+  <button class="tab" data-tab="chat">对话</button>
+  <button class="tab" data-tab="story">故事演绎</button>
+  <button class="tab" data-tab="events">事件流</button>
+  <button class="tab" data-tab="review">审核台</button>
+</nav>
+
+<main>
+
+  <!-- ══════════ 对话 ══════════ -->
+  <section id="tab-chat" class="panel">
+    <aside class="sidebar">
+      <h3>选择人物</h3>
+      <div id="charList" class="char-list"></div>
+      <div class="side-note">
+        <p>人物卡是唯一真相源：性格、知识边界、表达习惯全部来自蒸馏产物。</p>
+      </div>
+    </aside>
+    <div class="content">
+      <div id="chatLog" class="chat-log"></div>
+      <form id="chatForm" class="composer">
+        <textarea id="chatInput" rows="2" placeholder="对他说点什么…（Enter 发送，Shift+Enter 换行）"></textarea>
+        <button type="submit" id="chatSend">发送</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ══════════ 故事演绎（引导流程） ══════════ -->
+  <section id="tab-story" class="panel">
+    <!-- 步骤指示 -->
+    <div class="wizard-steps" id="wizardSteps">
+      <div class="wstep active" data-step="1"><span class="num">1</span> 选择人物卡</div>
+      <div class="wstep" data-step="2"><span class="num">2</span> 选择故事背景</div>
+      <div class="wstep" data-step="3"><span class="num">3</span> 按章节演绎</div>
+    </div>
+
+    <!-- 第 1 步：选人物卡 -->
+    <div class="wizard-pane active" id="wizardStep1">
+      <div class="pane-head">
+        <h2>谁被邀请破案？</h2>
+        <p>选一位或多位人物卡。每位人物会按自己的人物卡与方法论行动。</p>
+      </div>
+      <div id="storyChars" class="char-picker"></div>
+      <div class="pane-foot">
+        <button id="btnToStep2" class="primary" disabled>下一步：选择故事背景 →</button>
+        <span class="hint" id="step1Hint">请至少选择一位人物</span>
+      </div>
+    </div>
+
+    <!-- 第 2 步：选故事背景 -->
+    <div class="wizard-pane" id="wizardStep2">
+      <div class="pane-head">
+        <h2>演哪个案卷？</h2>
+        <p>每个背景自带章节骨架（原作章节顺序）与叙事规则。</p>
+      </div>
+      <div id="scenarioList" class="scenario-list"></div>
+      <div class="wizard-form">
+        <label class="field">
+          标题
+          <input id="storyTitle" placeholder="选一个案卷后自动填入">
+        </label>
+        <label class="field">
+          目标
+          <input id="storyGoal" placeholder="选一个案卷后自动填入">
+        </label>
+        <label class="field">
+          章节骨架
+          <select id="storyTemplate"></select>
+        </label>
+        <label class="field">
+          线索政策
+          <select id="storyPolicy"></select>
+        </label>
+      </div>
+      <div class="pane-foot">
+        <button id="btnBackToStep1" class="secondary">← 上一步</button>
+        <button id="btnCreateStory" class="primary">开始演绎</button>
+      </div>
+    </div>
+
+    <!-- 第 3 步：演绎 -->
+    <div class="wizard-pane" id="wizardStep3">
+      <div class="stage">
+        <aside class="stage-side">
+          <h3>章节（回目）</h3>
+          <ol id="chapterList" class="chapter-list"></ol>
+          <div class="stage-controls">
+            <button id="btnStep" class="primary">推进一章</button>
+            <button id="btnScript" class="secondary">查看剧本</button>
+            <button id="btnRestart" class="secondary small">重新开始</button>
+            <p id="stageStatus" class="stage-status"></p>
+          </div>
+          <div class="side-note">
+            <p>导演不替角色说话。人物各自按人物卡行动，因此结果会偏离原作——这正是价值所在。</p>
+          </div>
+        </aside>
+        <div class="stage-main">
+          <div id="storyHeader" class="story-header hidden"></div>
+          <div id="storyLog" class="story-log">
+            <p class="placeholder">点击「推进一章」开始演绎。</p>
+          </div>
+        </div>
+        <aside class="stage-side right">
+          <h3>人物方法论对照</h3>
+          <div id="storyPanels" class="panels"></div>
+          <h3>线索池</h3>
+          <ul id="storyClues" class="clue-list"></ul>
+          <h3>已确立事实</h3>
+          <ul id="storyFacts" class="fact-list"></ul>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 人物卡（列表 → 档案 / 添加 / 删除） ══════════ -->
+  <section id="tab-cards" class="panel active">
+    <!-- 视图 1：人物列表（只显示名称 / 角色 / 国家 / 来自作品） -->
+    <div id="cardsListView" class="cards-view">
+      <div class="extract-head">
+        <div>
+          <h2>人物卡</h2>
+          <p>可用人物一览：名称、角色、国家、来自作品。点开看档案，或添加新人物。</p>
+        </div>
+        <div class="head-actions">
+          <input id="extractSearch" type="search" placeholder="搜索姓名 / 作品…" spellcheck="false">
+          <button id="btnAddCharacter" class="primary small">+ 添加人物</button>
+          <button id="btnDeleteCharacter" class="secondary small">删除人物</button>
+        </div>
+      </div>
+      <div id="extractList" class="lib-list">
+        <p class="placeholder">正在加载人物卡…</p>
+      </div>
+    </div>
+
+    <!-- 视图 2：人物档案 -->
+    <div id="profileStep" class="profile hidden">
+      <button id="btnBackToExtract" class="secondary small">← 返回人物列表</button>
+      <div id="profileBody" class="profile-body">
+        <p class="placeholder">加载中…</p>
+      </div>
+      <div class="profile-actions">
+        <button id="btnWorksDetail" class="primary">详情 · 著作相关内容</button>
+        <button id="btnUseInStory" class="secondary">在故事中使用</button>
+      </div>
+      <div id="worksDetail" class="works-detail hidden"></div>
+
+      <!-- 合并到人物卡：现有内容 vs 合并后内容 -->
+      <div class="form-block hidden" id="mergeBlock">
+        <h4>合并到人物卡</h4>
+        <p class="side-note">
+          把抽取到的信息用<b>大模型合并进</b>这张已发布的人物卡。
+          合并会保留现有内容的措辞，同时去重、补全新抽取到的条目；
+          人物总纲也会和现有总纲<b>融成一段再总结一次</b>，而不是整段覆盖。
+          <b>合并前会先给你看对比，确认后才写入。</b>
+        </p>
+        <button id="btnMergePreview" class="secondary">预览合并结果</button>
+        <span id="mergeHint" class="hint"></span>
+        <div id="mergePreview" class="merge-preview hidden"></div>
+        <div id="mergeActions" class="merge-actions hidden">
+          <button id="btnMergeApply" class="primary">确认合并并写入人物卡</button>
+          <button id="btnMergeCancel" class="secondary">放弃</button>
+        </div>
+      </div>
+
+      <!-- 深度扫描：切场景 → 按章抽取 → 跨章聚合 → 人物总纲 -->
+      <div class="form-block hidden" id="scanBlock">
+        <h4>深度扫描（按章总结）</h4>
+        <p class="side-note">
+          <b>按章提取</b>：切场景 → 每章通读，产出这一章的故事脉络、
+          语言 / 思考 / 行为习惯与三观 → 跨章聚合出正式结论 →
+          把分章内容汇总起来再总结一次人物总纲，并给出<b>覆盖度报告</b>。<br />
+          扫描是后台任务，各章互不依赖、可并行，进度会实时显示。
+        </p>
+        <div class="scan-actions">
+          <button id="btnStartScan" class="secondary">开始深度扫描</button>
+          <button id="btnClearScan" class="secondary">清空扫描结果</button>
+          <span id="scanHint" class="hint"></span>
+        </div>
+        <div id="scanProgress" class="scan-progress hidden"></div>
+        <div id="scanCoverage" class="scan-coverage hidden"></div>
+        <div id="scanDigests" class="scan-digests hidden"></div>
+        <div id="scanFacts" class="scan-facts hidden"></div>
+        <p class="side-note">
+          扫描结果不会直接写进人物卡。用上面的「合并到人物卡」：
+          系统会把新旧内容合并后<b>再总结、再提取一遍</b>，
+          先给你看修改前 / 修改后对比，确认后才写入。
+        </p>
+      </div>
+    </div>
+
+    <!-- 视图 3：添加人物（detail 页） -->
+    <div id="cardsAddView" class="cards-view hidden">
+      <button id="btnBackFromAdd" class="secondary small">← 返回人物列表</button>
+      <div class="add-layout">
+        <!-- 左：基本信息 + 作品 -->
+        <div class="add-main">
+          <h2>添加人物</h2>
+
+          <div class="form-block" id="basicFormBlock">
+            <h4>基本信息</h4>
+            <div class="form-grid">
+              <label>人物名称 *<input id="fName" type="text" placeholder="如：张三丰" spellcheck="false"></label>
+              <label>角色<input id="fRole" type="text" placeholder="如：道士 / 私家侦探" spellcheck="false"></label>
+              <label>国家 / 地域<input id="fNation" type="text" placeholder="如：中国" spellcheck="false"></label>
+              <label>作者<input id="fAuthor" type="text" placeholder="如：金庸" spellcheck="false"></label>
+              <label class="wide">别名（逗号分隔）<input id="fAliases" type="text" placeholder="如：张真人, 无极" spellcheck="false"></label>
+              <label class="wide">备注<textarea id="fNotes" rows="2" placeholder="自由备注"></textarea></label>
+            </div>
+            <button id="btnCreateCharacter" class="primary">创建人物</button>
+            <span id="createHint" class="hint"></span>
+          </div>
+
+          <div class="form-block hidden" id="worksBlock">
+            <h4>作品（RAG 知识来源）</h4>
+            <div id="workList" class="work-list"></div>
+            <div class="work-form">
+              <label>作品标题 *<input id="wTitle" type="text" placeholder="如：倚天屠龙记" spellcheck="false"></label>
+              <label>作者<input id="wAuthor" type="text" placeholder="如：金庸" spellcheck="false"></label>
+              <label>年代<input id="wYear" type="text" placeholder="如：明末" spellcheck="false"></label>
+              <label class="wide">作品正文（人物相关的故事与描述）<textarea id="wContent" rows="8" placeholder="粘贴作品原文或人物相关段落。系统会自动切块、索引，并用于抽取性格 / 案例 / 知识 / 经验。"></textarea></label>
+            </div>
+            <button id="btnAddWork" class="secondary">添加作品并切块入库</button>
+            <span id="workHint" class="hint"></span>
+          </div>
+
+          <!-- 从资料库提取面板的挂载点（面板本体在下面，JS 会把它搬过来） -->
+          <div id="addExtractHost"></div>
+        </div>
+
+        <!-- 右：RAG 抽取 -->
+        <aside class="add-side">
+          <h4>RAG 抽取</h4>
+          <p class="side-note">从已入库的作品中检索相关片段，再让模型归纳出四类信息。每条结果都带原文依据。</p>
+          <div class="cat-picker" id="catPicker"></div>
+          <button id="btnExtract" class="primary" disabled>开始抽取</button>
+          <span id="extractHint" class="hint"></span>
+          <div id="extractResult" class="extract-result"></div>
+          <button id="btnPublish" class="secondary" disabled>编译并发布为人物卡</button>
+          <span id="publishHint" class="hint"></span>
+        </aside>
+      </div>
+    </div>
+
+    <!-- 视图 4：删除人物 -->
+    <div id="cardsDeleteView" class="cards-view hidden">
+      <button id="btnBackFromDelete" class="secondary small">← 返回人物列表</button>
+      <div class="extract-head">
+        <div>
+          <h2>删除人物</h2>
+          <p>删除会一并清除该人物的作品、分块与抽取事实；若已发布为人物卡，也会从卡库下架。</p>
+        </div>
+      </div>
+      <div id="deleteList" class="lib-list"></div>
+    </div>
+
+    <!--
+      「从资料库提取」面板（共享）
+      它是一块可以搬家的面板：JS 把它挂到「添加人物」页或
+      「人物卡 detail」页，两处共用同一套控件，不会出现两份实现跑偏。
+    -->
+    <template id="libExtractPanelTpl">
+      <div class="form-block hidden" id="libraryExtractBlock">
+        <h4>从资料库提取</h4>
+        <p class="side-note">
+          从<b>资料库</b>（上传的书籍 / 文章 / 剧本）里检索关于
+          「<b id="libExtractName">该人物</b>」的描写，提取其
+          <b>性格、价值观、世界观、人生观、思考习惯、表达习惯、经验、经历</b>，
+          并可一并抽出<b>故事梗概</b>（这个人出现在一个什么样的故事里）。
+          资料库里的书往往讲多个人物，该人物<b>尚未关联</b>到那本书也能抽到。
+        </p>
+
+        <div class="form-block lib-docs">
+          <div class="lib-docs-head">
+            <span class="lib-docs-title">选择资料</span>
+            <button class="link" id="btnLibDocsAll" type="button">全选</button>
+            <button class="link" id="btnLibDocsNone" type="button">全不选</button>
+            <span class="hint" id="libDocsHint">不选 = 整个资料库</span>
+          </div>
+          <div class="lib-docs-list" id="libDocList"></div>
+        </div>
+
+        <div class="form-grid">
+          <label class="wide">提取维度
+            <div class="cat-picker cat-grid" id="libCatPicker"></div>
+          </label>
+          <label>召回片段数（每维度）
+            <input id="libTopK" type="text" value="6" spellcheck="false">
+          </label>
+        </div>
+        <div class="btn-row">
+          <button id="btnExtractLibrary" class="secondary" disabled>从资料库提取</button>
+          <button id="btnReExtractLibrary" class="secondary" disabled>重新提取</button>
+        </div>
+        <span id="libExtractHint" class="hint"></span>
+        <div id="libExtractResult" class="extract-result"></div>
+        <div class="lib-save-row hidden" id="libSaveRow">
+          <p class="side-note">
+            下面是<b>抽取结果（草稿）</b>——改完点「确认保存」才会写进人物卡。
+            同名条目会被覆盖，其他已有条目保留。
+          </p>
+          <button id="btnSaveExtracted" class="primary">确认保存到人物卡</button>
+          <span id="libSaveHint" class="hint"></span>
+        </div>
+      </div>
+    </template>
+  </section>
+
+  <!-- ══════════ 资料库（上传书籍 / 列表 / 详情） ══════════ -->
+  <section id="tab-materials" class="panel">
+    <!-- 视图 1：资料列表 -->
+    <div id="matListView" class="cards-view">
+      <div class="extract-head">
+        <div>
+          <h2>资料库</h2>
+          <p>书籍、文章、剧本与粘贴的正文。上传后自动切块入库，供 RAG 检索与人物抽取使用。</p>
+        </div>
+        <div class="head-actions">
+          <input id="matSearch" type="search" placeholder="搜索标题 / 作者…" spellcheck="false">
+          <button id="btnUploadMaterial" class="primary small">+ 上传资料</button>
+        </div>
+      </div>
+      <div id="matList" class="lib-list">
+        <p class="placeholder">正在加载资料库…</p>
+      </div>
+    </div>
+
+    <!-- 视图 2：上传资料 -->
+    <div id="matUploadView" class="cards-view hidden">
+      <button id="btnBackFromUpload" class="secondary small">← 返回资料列表</button>
+      <div class="add-layout">
+        <div class="add-main">
+          <h2>上传资料</h2>
+          <div class="form-block">
+            <h4>基本信息</h4>
+            <div class="form-grid">
+              <label>标题 *<input id="mTitle" type="text" placeholder="如：东方快车谋杀案" spellcheck="false"></label>
+              <label>作者<input id="mAuthor" type="text" placeholder="如：阿加莎·克里斯蒂" spellcheck="false"></label>
+              <label>类型
+                <select id="mCategory"></select>
+              </label>
+              <label>年代<input id="mYear" type="text" placeholder="如：1934" spellcheck="false"></label>
+            </div>
+          </div>
+
+          <div class="form-block">
+            <h4>文件上传</h4>
+            <p class="side-note">支持 .txt / .md / .epub。上传后会自动解析正文、切块并建立检索索引。</p>
+            <input id="mFile" type="file" accept=".txt,.md,.markdown,.epub,text/plain,text/markdown,application/epub+zip">
+            <div id="mFileInfo" class="hint"></div>
+          </div>
+
+          <div class="form-block">
+            <h4>或直接粘贴正文</h4>
+            <p class="side-note">
+              把书籍全文粘在这里即可——可粘贴多章节长文本。
+              留空则使用上方上传的文件。
+            </p>
+            <textarea id="mContent" rows="20" spellcheck="false"
+              placeholder="粘贴正文，例如：
+
+第一章 雪夜列车
+
+福尔摩斯仔细观察了雪地上的脚印，注意到鞋跟的深度，判断出凶手身材高大。
+
+第二章 密室疑案
+
+波罗反复追问证人的时间点，发现对方在撒谎。
+
+……（可粘贴整本书）"></textarea>
+          </div>
+
+          <button id="btnDoUpload" class="primary">上传并切块入库</button>
+          <span id="uploadHint" class="hint"></span>
+          <p class="side-note" style="margin-top: 10px;">
+            上传后可在<b>资料详情页</b>把这份资料关联到人物，用于 RAG 抽取。
+          </p>
+        </div>
+
+        <aside class="add-side">
+          <h4>入库流程</h4>
+          <ol class="side-steps">
+            <li>保存资料（标题 + 文件 / 正文）</li>
+            <li>解析正文，保留一份原始文件副本</li>
+            <li>按段落切块，建立检索索引</li>
+            <li>关联到人物后，即可用于 RAG 抽取</li>
+          </ol>
+          <p class="side-note">
+            同一本书只会有一份副本：人物库「添加作品」与这里「上传资料」落到同一份资料上。
+          </p>
+        </aside>
+      </div>
+    </div>
+
+    <!-- 视图 3：资料详情 -->
+    <div id="matDetailView" class="cards-view hidden">
+      <button id="btnBackFromDetail" class="secondary small">← 返回资料列表</button>
+      <div id="matDetailBody">
+        <p class="placeholder">加载中…</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 审核台（人工审核蒸馏产物） ══════════ -->
+  <section id="tab-review" class="panel">
+    <div class="review-layout">
+      <aside class="review-side">
+        <div class="review-head">
+          <h3>待审队列</h3>
+          <button id="btnReviewRefresh" class="secondary small">刷新</button>
+        </div>
+        <div id="reviewQueue" class="review-queue">
+          <p class="placeholder">加载中…</p>
+        </div>
+
+        <div class="form-block">
+          <h4>发起审核</h4>
+          <p class="side-note">
+            蒸馏产物不直接发布，先进入待审队列等人过目。
+            正文可留空——留空则用资料库里已有的同名作品语料。
+          </p>
+          <label class="field">作品 *<input id="rvWork" placeholder="如：血字的研究" spellcheck="false"></label>
+          <label class="field">人物 *<input id="rvCharacter" placeholder="如：福尔摩斯" spellcheck="false"></label>
+          <label class="field">正文<textarea id="rvText" rows="5" placeholder="粘贴作品原文或人物相关段落"></textarea></label>
+          <button id="btnReviewStart" class="primary">发起并进入待审</button>
+          <span id="rvStartHint" class="hint"></span>
+        </div>
+      </aside>
+
+      <div class="review-main">
+        <div id="reviewDetail" class="review-detail">
+          <p class="placeholder">从左侧选一条待审项。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 事件流 ══════════ -->
+  <section id="tab-events" class="panel">
+    <div class="content wide">
+      <div class="events-head">
+        <h3>领域事件流</h3>
+        <span id="eventStatus" class="badge off">未连接</span>
+        <button id="btnReconnect" class="secondary small">重连</button>
+      </div>
+      <p class="side-note wide-note">
+        订阅 IS-06 实时事件总线：对话、故事演绎、OOC 标记都在这里出现。
+      </p>
+      <div id="eventLog" class="event-log"></div>
+    </div>
+  </section>
+
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

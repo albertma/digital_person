@@ -1,0 +1,16 @@
+{
+  "name": "单人物短场景：基本能力",
+  "material": "第一章　开始\n\n老王走进铁匠铺，抡起锤子。\n\n“你也来了。”波洛说。\n\n老王没有回答。\n\n波洛看着炉火，慢慢地说：“事情比我想的复杂。”\n\n第二章　后续\n\n波洛回到旅馆，把外套挂在椅背上。\n\n他坐在窗边，翻开那本旧笔记。\n\n“再等等。”波洛对侍者说，“我还要再问一个人。”\n\n老王答道：“那就等吧。”\n",
+  "character": {
+    "name": "波洛",
+    "aliases": []
+  },
+  "expect": {
+    "scenes_min": 2,
+    "chapters_total": 2,
+    "chapters_covered": 2,
+    "events_min": 3,
+    "dimensions": ["trait", "speech_habit", "thinking_habit"],
+    "must_include": []
+  }
+}

@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "digital-person"
+version = "0.1.0"
+description = "文学人物蒸馏与故事演绎系统"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.5",
+    "httpx>=0.27",
+    # backend 与 frontend 一起分发：`pip install digital-person` 后
+    # `digital-person ui` 直接可用，不需额外装依赖。
+    # 代价仅 +3.4MB / 14 个包。
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+# 兼容旧引用：Web 依赖已并入基础依赖，这两个 extra 现在是空操作
+api = []
+web = []
+
+[project.scripts]
+digital-person = "digital_person.cli:main"
+digital-person-demo = "digital_person.demo.main:run"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+# 前端资源必须随包分发，否则 `digital-person ui` 装完即崩
+# （static/ 不是 Python 包，需显式声明为 package-data）
+"digital_person.web" = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"

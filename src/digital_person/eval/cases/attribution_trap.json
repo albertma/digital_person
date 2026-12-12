@@ -1,0 +1,16 @@
+{
+  "name": "张冠李戴陷阱：别人的台词不能算成主角的",
+  "material": "第一章　对话\n\n“你怎么能这样做？”老王怒气冲冲地说。\n\n波洛平静地答道：“因为不得不这样做。”\n\n“我早看出来了。”波洛冷冷地说。\n\n老王答道：“那就没什么好说的了。”\n\n“这不是关键。”波洛淡淡地说。\n\n老王喊道：“够了！”\n\n“证据不会说谎。”波洛说。\n",
+  "character": {
+    "name": "波洛",
+    "aliases": []
+  },
+  "expect": {
+    "scenes_min": 1,
+    "chapters_total": 1,
+    "chapters_covered": 1,
+    "events_min": 3,
+    "dimensions": ["speech_habit"],
+    "must_include": []
+  }
+}

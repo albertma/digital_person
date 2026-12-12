@@ -1,0 +1,16 @@
+{
+  "name": "多章节覆盖：不能只扫开头",
+  "material": "第一章　起\n\n波洛站在站台上，看着列车进站。\n\n第二章　承\n\n波洛走进车厢，逐个查看座位。\n\n第三章　转\n\n波洛回到自己的包房，取出笔记本。\n\n第四章　合\n\n波洛站在走廊里，思考着整件事。\n",
+  "character": {
+    "name": "波洛",
+    "aliases": []
+  },
+  "expect": {
+    "scenes_min": 4,
+    "chapters_total": 4,
+    "chapters_covered": 4,
+    "events_min": 4,
+    "dimensions": ["trait"],
+    "must_include": []
+  }
+}

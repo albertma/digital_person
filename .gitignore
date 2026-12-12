@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+dist-electron/
+.build/
+electron/node_modules/
+.venv/
+venv/
+.DS_Store
+.env
+documents/

@@ -1,0 +1,16 @@
+{
+  "name": "称号处理：「波洛先生」必须能认出是同一个人",
+  "material": "第一章　雪夜\n\n“证据不足。”波洛先生表示赞同。\n\n波洛先生又说：“一次只前进一步。”\n\n老王答道：“您真谨慎。”\n\n波洛先生冷冷地说：“谨慎是必要的。”\n",
+  "character": {
+    "name": "波洛",
+    "aliases": []
+  },
+  "expect": {
+    "scenes_min": 1,
+    "chapters_total": 1,
+    "chapters_covered": 1,
+    "events_min": 2,
+    "dimensions": ["speech_habit"],
+    "must_include": []
+  }
+}
