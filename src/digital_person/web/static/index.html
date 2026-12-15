@@ -249,9 +249,19 @@
         <div id="mergeSteps" class="merge-steps hidden"></div>
         <div class="flow-substep">修改后的关系图谱</div>
         <p class="side-note">
-          这是<b>确认写入后</b>人物卡上会有的关系图（按合并预览的结果绘制）。
-          确认前不会落库。
+          这里显示所选书的<b>整本书人物关系图谱</b>（每本书一份，已保存到数据库）；
+          <b>高亮</b>的是确认写入后人物卡上会有的关系，其他人之间的关系留在图谱里。
+          确认前不会修改人物卡。
         </p>
+        <div class="rel-toolbar merge-rel-toolbar">
+          <label class="rel-field">书
+            <select id="mergeRelWork"></select>
+          </label>
+          <label class="rel-check">
+            <input type="checkbox" id="mergeRelShowLabels" checked /> 关系标签
+          </label>
+          <span id="mergeRelHint" class="hint"></span>
+        </div>
         <div class="rel-graph-wrap">
           <div id="mergeRelationGraph" class="rel-graph hidden"></div>
         </div>
@@ -321,7 +331,9 @@
           <b>不同书各自一条时间轴</b>——不把两本书的章节混在一起。
           <br />
           图上操作：<b>滚轮缩放</b> · <b>拖动空白处平移</b> ·
-          <b>拖拽节点</b> · <b>悬停聚焦</b> · <b>点击边查看详情</b>。
+          <b>拖拽节点</b> · <b>悬停聚焦</b> · <b>点击边查看详情</b>。<br />
+          连线上的文字是具体关系（夫妻 / 母女 / 教母 / 主仆 …）；
+          <b>箭头 A → B 表示「A 对 B 的关系」</b>（有方向，双向都抽到时会画两条）。
         </p>
         <div class="rel-toolbar">
           <label class="rel-field">书
@@ -333,6 +345,9 @@
           </label>
           <label class="rel-check">
             <input type="checkbox" id="relFormedOnly" /> 只看建立
+          </label>
+          <label class="rel-check">
+            <input type="checkbox" id="relShowLabels" checked /> 关系标签
           </label>
           <span id="relHint" class="hint"></span>
         </div>

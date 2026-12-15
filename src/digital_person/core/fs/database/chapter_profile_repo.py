@@ -17,13 +17,19 @@ from datetime import datetime, timezone
 from typing import Any
 
 from digital_person.contracts.chapter_profile import (
+    BookChapterSummary,
+    BookStoryFlow,
     ChapterObservation,
     ChapterProfile,
 )
 from digital_person.core.fs.database.database_base import RepoBase
 from digital_person.core.fs.database.chapter_profile_model import (
+    TABLE_BOOK_CHAPTER_SUMMARIES,
+    TABLE_BOOK_STORY_FLOWS,
     TABLE_CHAPTER_OBSERVATIONS,
     TABLE_CHAPTER_PROFILES,
+    row_to_book_chapter_summary,
+    row_to_book_story_flow,
     row_to_observation,
     row_to_profile,
 )
@@ -205,6 +211,17 @@ class ChapterProfileRepo(RepoBase):
             return None
         return row_to_profile(rows[0])
 
+    def list_profiles_for_material(
+        self, material_id: str
+    ) -> list[ChapterProfile]:
+        """一本书在**所有人物**名下的章级档案（书级摘要回填用）。"""
+        rows = self.db.query_all(
+            f"SELECT * FROM {TABLE_CHAPTER_PROFILES}"
+            " WHERE material_id = ? ORDER BY chapter_no, character_id",
+            (material_id,),
+        )
+        return [row_to_profile(r) for r in rows]
+
     def list_profiles(
         self, character_id: str, material_id: str | None = None
     ) -> list[ChapterProfile]:
@@ -236,6 +253,104 @@ class ChapterProfileRepo(RepoBase):
                 obs_params.append(material_id)
             self.db.execute(obs_sql, obs_params)
         return cur
+
+    # ── 书级故事摘要 / 总体故事流程 ────────────
+    def upsert_book_chapter_summary(self, item: BookChapterSummary) -> None:
+        """写一本书的一章摘要（按 material_id + chapter_no 覆盖）。"""
+        now = _now()
+        self.db.execute(
+            f"""
+            INSERT INTO {TABLE_BOOK_CHAPTER_SUMMARIES}
+                (material_id, chapter_no, chapter_title, summary,
+                 turning_point, source_character_id, updated_at)
+            VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(material_id, chapter_no) DO UPDATE SET
+                chapter_title=CASE WHEN excluded.chapter_title <> ''
+                    THEN excluded.chapter_title
+                    ELSE {TABLE_BOOK_CHAPTER_SUMMARIES}.chapter_title END,
+                summary=CASE WHEN excluded.summary <> ''
+                    THEN excluded.summary
+                    ELSE {TABLE_BOOK_CHAPTER_SUMMARIES}.summary END,
+                turning_point=CASE WHEN excluded.turning_point <> ''
+                    THEN excluded.turning_point
+                    ELSE {TABLE_BOOK_CHAPTER_SUMMARIES}.turning_point END,
+                source_character_id=CASE WHEN excluded.source_character_id <> ''
+                    THEN excluded.source_character_id
+                    ELSE {TABLE_BOOK_CHAPTER_SUMMARIES}.source_character_id END,
+                updated_at=excluded.updated_at
+            """,
+            (
+                item.material_id,
+                item.chapter_no,
+                item.chapter_title,
+                item.summary,
+                item.turning_point,
+                item.source_character_id,
+                item.updated_at or now,
+            ),
+        )
+
+    def list_book_chapter_summaries(
+        self, material_id: str
+    ) -> list[BookChapterSummary]:
+        rows = self.db.query_all(
+            f"SELECT * FROM {TABLE_BOOK_CHAPTER_SUMMARIES}"
+            " WHERE material_id = ? ORDER BY chapter_no",
+            (material_id,),
+        )
+        return [row_to_book_chapter_summary(r) for r in rows]
+
+    def upsert_book_story_flow(self, flow: BookStoryFlow) -> None:
+        """写一本书的总体故事流程（每本书一行）。"""
+        now = _now()
+        self.db.execute(
+            f"""
+            INSERT INTO {TABLE_BOOK_STORY_FLOWS}
+                (material_id, title, synopsis, key_points, updated_at)
+            VALUES (?,?,?,?,?)
+            ON CONFLICT(material_id) DO UPDATE SET
+                title=CASE WHEN excluded.title <> ''
+                    THEN excluded.title
+                    ELSE {TABLE_BOOK_STORY_FLOWS}.title END,
+                synopsis=CASE WHEN excluded.synopsis <> ''
+                    THEN excluded.synopsis
+                    ELSE {TABLE_BOOK_STORY_FLOWS}.synopsis END,
+                key_points=CASE WHEN excluded.key_points <> '[]'
+                    THEN excluded.key_points
+                    ELSE {TABLE_BOOK_STORY_FLOWS}.key_points END,
+                updated_at=excluded.updated_at
+            """,
+            (
+                flow.material_id,
+                flow.title,
+                flow.synopsis,
+                json.dumps(flow.key_points, ensure_ascii=False),
+                flow.updated_at or now,
+            ),
+        )
+
+    def get_book_story_flow(self, material_id: str) -> BookStoryFlow | None:
+        rows = self.db.query_all(
+            f"SELECT * FROM {TABLE_BOOK_STORY_FLOWS} WHERE material_id = ?",
+            (material_id,),
+        )
+        if not rows:
+            return None
+        return row_to_book_story_flow(rows[0])
+
+    def delete_book_story(self, material_id: str) -> int:
+        """删掉一本书的分章摘要与总体流程。"""
+        with self.db.transaction():
+            a = self.db.execute(
+                f"DELETE FROM {TABLE_BOOK_CHAPTER_SUMMARIES}"
+                " WHERE material_id = ?",
+                (material_id,),
+            )
+            b = self.db.execute(
+                f"DELETE FROM {TABLE_BOOK_STORY_FLOWS} WHERE material_id = ?",
+                (material_id,),
+            )
+        return a + b
 
     # ── 观察项 ────────────────────────────────
     def list_observations(
@@ -348,10 +463,19 @@ class ChapterProfileRepo(RepoBase):
         return out
 
     def delete_material(self, material_id: str) -> int:
-        """删掉一份资料的全部章级档案。"""
+        """删掉一份资料的全部章级档案（含书级故事摘要与总体流程）。"""
         with self.db.transaction():
             self.db.execute(
                 f"DELETE FROM {TABLE_CHAPTER_OBSERVATIONS} WHERE material_id = ?",
+                (material_id,),
+            )
+            self.db.execute(
+                f"DELETE FROM {TABLE_BOOK_CHAPTER_SUMMARIES}"
+                " WHERE material_id = ?",
+                (material_id,),
+            )
+            self.db.execute(
+                f"DELETE FROM {TABLE_BOOK_STORY_FLOWS} WHERE material_id = ?",
                 (material_id,),
             )
             cur = self.db.execute(

@@ -50,7 +50,7 @@ from digital_person.core.bu.relation_graph.relation_graph_base import (
 )
 
 #: 名字归一化时去掉的标点与空白。
-_PUNCT_RE = re.compile(r"[\s，。、；：！？「」『』（）()《》“”‘’…—\-·]+")
+_PUNCT_RE = re.compile(r"[\s，。、；：！？「」『』（）()《》“”‘’…—\-·．・]+")
 
 
 def normalize_target(name: str) -> str:

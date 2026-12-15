@@ -140,6 +140,73 @@ async def test_run_writes_book_synopsis_in_chapter_order(app):
 
 
 @pytest.mark.asyncio
+async def test_run_saves_book_chapter_summaries_and_story_flow(app):
+    """每本书要有分章节故事摘要 + 总体故事流程，并保存到数据库。"""
+    job = await app.chapter_profile.run("poirot")
+    assert job.status == "done", job.error
+
+    chapters = app.chapter_profile_store.list_book_chapter_summaries("m1")
+    assert [c.chapter_no for c in chapters] == [1, 2, 3]
+    assert all(c.chapter_title for c in chapters)
+    assert all(c.summary for c in chapters)
+    assert all(c.turning_point for c in chapters)
+
+    flow = app.chapter_profile_store.get_book_story_flow("m1")
+    assert flow is not None
+    assert flow.title == "测试书"
+    assert flow.synopsis and len(flow.synopsis) > 20
+    assert flow.key_points, "总体故事流程要有按顺序的关键节点"
+    # 三章按顺序串起来
+    text = flow.synopsis
+    assert text.find("阿勒颇") >= 0 and text.find("托凯琳") > text.find("阿勒颇")
+
+
+@pytest.mark.asyncio
+async def test_book_story_is_restored_from_database(tmp_path):
+    """重新打开同一数据库，书级故事摘要/流程还在，不依赖内存缓存。"""
+    from digital_person.contracts.library import CharacterEntry, Material
+    from digital_person.core.fs.feature_flags import AppConfig
+
+    db = tmp_path / "story.db"
+    first = build_application(config=AppConfig(db_path=str(db)))
+    first.material_store.upsert_character(
+        CharacterEntry(character_id="poirot", name="赫尔克里·波洛")
+    )
+    first.material_store.add_material(
+        Material(material_id="m1", title="测试书", content=BOOK, word_count=len(BOOK))
+    )
+    first.material_store.link_character("m1", "poirot")
+    await first.chapter_profile.run("poirot")
+
+    second = build_application(config=AppConfig(db_path=str(db)))
+    # 新实例不跑扫描，直接读库里的书级数据
+    assert len(second.chapter_profile_store.list_book_chapter_summaries("m1")) == 3
+    flow = second.chapter_profile_store.get_book_story_flow("m1")
+    assert flow is not None and flow.synopsis and flow.key_points
+    story = second.chapter_profile.book_story("m1")
+    assert len(story["chapters"]) == 3
+    assert story["flow"]["synopsis"] == flow.synopsis
+
+
+@pytest.mark.asyncio
+async def test_book_story_backfills_from_existing_profiles(app):
+    """旧库只有章级档案时，首次读取自动回填并落库。"""
+    await app.chapter_profile.run("poirot")
+    app.chapter_profile_store.delete_book_story("m1")
+    assert app.chapter_profile_store.list_book_chapter_summaries("m1") == []
+    assert app.chapter_profile_store.get_book_story_flow("m1") is None
+
+    story = app.chapter_profile.book_story("m1")
+    assert len(story["chapters"]) == 3
+    assert story["chapters"][0]["summary"]
+    assert story["flow"]["synopsis"]
+    assert story["flow"]["key_points"]
+    # 回填结果确实写回数据库
+    assert len(app.chapter_profile_store.list_book_chapter_summaries("m1")) == 3
+    assert app.chapter_profile_store.get_book_story_flow("m1") is not None
+
+
+@pytest.mark.asyncio
 async def test_run_writes_scan_facts(app):
     """聚合结果要落进现有事实通道（source_kind='scan'）。"""
     await app.chapter_profile.run("poirot")

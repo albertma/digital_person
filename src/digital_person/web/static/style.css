@@ -606,6 +606,31 @@ code {
 }
 .lib-doc-sub { font-size: 11px; color: var(--text-dim); }
 
+/* ── 书级故事流程 / 分章摘要（资料详情页）────────── */
+.story-flow-synopsis {
+  margin: 0 0 9px; padding: 9px 11px; line-height: 1.7;
+  background: var(--bg-soft); border-left: 3px solid var(--accent);
+  border-radius: 0 4px 4px 0; color: var(--text);
+}
+.story-flow-steps {
+  margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 5px;
+  font-size: 12.5px; line-height: 1.55; color: var(--text-dim);
+}
+.story-chapter {
+  padding: 9px 11px; border-bottom: 1px dashed var(--line);
+}
+.story-chapter:last-child { border-bottom: none; }
+.story-chapter-head {
+  display: flex; align-items: baseline; gap: 8px; margin-bottom: 5px;
+}
+.story-chapter-no { font-size: 12px; font-weight: 600; color: var(--accent); }
+.story-chapter-title { font-size: 12.5px; color: var(--text); }
+.story-chapter-summary { font-size: 12.5px; line-height: 1.65; color: var(--text-dim); }
+.story-chapter-turn {
+  margin-top: 5px; font-size: 12px; line-height: 1.55; color: var(--text-dim);
+  padding-left: 8px; border-left: 2px solid var(--line);
+}
+
 /* ── 故事梗概 ───────────────────────────────────── */
 .p-synopsis {
   display: flex; flex-direction: column; gap: 5px;
@@ -1075,6 +1100,9 @@ code {
 .rel-svg .rel-link.negative { stroke: #c0504d; }
 .rel-svg .rel-link.is-ended { stroke-dasharray: 6 5; opacity: 0.55; }
 .rel-svg .rel-link.is-selected { stroke-width: 3.4; opacity: 1; }
+/* 合并预览：整本书图谱里高亮人物卡关系，其余关系淡化 */
+.rel-svg.has-card-edges .rel-link:not(.is-card) { opacity: 0.35; }
+.rel-svg.has-card-edges .rel-link.is-card { stroke-width: 3.2; opacity: 1; }
 
 /* 节点 */
 .rel-svg .rel-node { cursor: pointer; color: #334155; }
@@ -1213,3 +1241,6 @@ code {
   stroke-width: 3px;
   stroke-linejoin: round;
 }
+
+.rel-legend-arrow-icon { color: var(--accent); font-weight: 700; }
+.rel-svg .rel-svg-edge { font-size: 10px; }

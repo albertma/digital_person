@@ -12,7 +12,7 @@ pip install -e ".[dev]"
 
 # 确认
 digital-person --help
-pytest -q                             # 671 项测试，应全绿
+pytest -q                             # 678 项测试，应全绿
 pytest tests/test_relation_api.py -q  # 只跑人物关系图谱的 API 自动化用例
 ```
 

@@ -22,6 +22,8 @@ import json
 from typing import Any
 
 from digital_person.contracts.chapter_profile import (
+    BookChapterSummary,
+    BookStoryFlow,
     ChapterObservation,
     ChapterProfile,
 )
@@ -30,10 +32,14 @@ from digital_person.core.fs.database.database_base import TableDefinition
 # ── 表名常量 ────────────────────────────────────────
 TABLE_CHAPTER_PROFILES = "character_chapter_profiles"
 TABLE_CHAPTER_OBSERVATIONS = "chapter_observations"
+TABLE_BOOK_CHAPTER_SUMMARIES = "book_chapter_summaries"
+TABLE_BOOK_STORY_FLOWS = "book_story_flows"
 
 ALL_TABLES: tuple[str, ...] = (
     TABLE_CHAPTER_PROFILES,
     TABLE_CHAPTER_OBSERVATIONS,
+    TABLE_BOOK_CHAPTER_SUMMARIES,
+    TABLE_BOOK_STORY_FLOWS,
 )
 
 # ── DDL ─────────────────────────────────────────────
@@ -83,6 +89,31 @@ CREATE INDEX IF NOT EXISTS idx_obs_chapter
 """
 
 
+# 书级故事摘要：每本书 × 每章一行；不挂在人物下。
+BOOK_CHAPTER_SUMMARIES_DDL = """
+CREATE TABLE IF NOT EXISTS book_chapter_summaries (
+    material_id         TEXT NOT NULL,
+    chapter_no          INTEGER NOT NULL DEFAULT 0,
+    chapter_title       TEXT NOT NULL DEFAULT '',
+    summary             TEXT NOT NULL DEFAULT '',
+    turning_point       TEXT NOT NULL DEFAULT '',
+    source_character_id TEXT NOT NULL DEFAULT '',
+    updated_at          TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (material_id, chapter_no)
+);
+"""
+
+# 书级总体故事流程：每本书一行（梗概 + 按顺序的关键节点）。
+BOOK_STORY_FLOWS_DDL = """
+CREATE TABLE IF NOT EXISTS book_story_flows (
+    material_id TEXT PRIMARY KEY,
+    title       TEXT NOT NULL DEFAULT '',
+    synopsis    TEXT NOT NULL DEFAULT '',
+    key_points  TEXT NOT NULL DEFAULT '[]',
+    updated_at  TEXT NOT NULL DEFAULT ''
+);
+"""
+
 # ── 行 ↔ 模型 ────────────────────────────────────────
 def row_to_profile(row: Any) -> ChapterProfile:
     """``character_chapter_profiles`` 一行 → :class:`ChapterProfile`。
@@ -119,6 +150,30 @@ def row_to_observation(row: Any) -> ChapterObservation:
     )
 
 
+def row_to_book_chapter_summary(row: Any) -> BookChapterSummary:
+    """``book_chapter_summaries`` 一行 → :class:`BookChapterSummary`。"""
+    return BookChapterSummary(
+        material_id=row["material_id"],
+        chapter_no=int(row["chapter_no"] or 0),
+        chapter_title=row["chapter_title"] or "",
+        summary=row["summary"] or "",
+        turning_point=row["turning_point"] or "",
+        source_character_id=row["source_character_id"] or "",
+        updated_at=row["updated_at"] or "",
+    )
+
+
+def row_to_book_story_flow(row: Any) -> BookStoryFlow:
+    """``book_story_flows`` 一行 → :class:`BookStoryFlow`。"""
+    return BookStoryFlow(
+        material_id=row["material_id"],
+        title=row["title"] or "",
+        synopsis=row["synopsis"] or "",
+        key_points=json.loads(row["key_points"] or "[]"),
+        updated_at=row["updated_at"] or "",
+    )
+
+
 # ── 表登记 ──────────────────────────────────────────
 SCAN_PROFILE_TABLES: tuple[TableDefinition, ...] = (
     TableDefinition(
@@ -126,5 +181,15 @@ SCAN_PROFILE_TABLES: tuple[TableDefinition, ...] = (
     ),
     TableDefinition(
         TABLE_CHAPTER_OBSERVATIONS, CHAPTER_OBSERVATIONS_DDL, row_to_observation
+    ),
+    TableDefinition(
+        TABLE_BOOK_CHAPTER_SUMMARIES,
+        BOOK_CHAPTER_SUMMARIES_DDL,
+        row_to_book_chapter_summary,
+    ),
+    TableDefinition(
+        TABLE_BOOK_STORY_FLOWS,
+        BOOK_STORY_FLOWS_DDL,
+        row_to_book_story_flow,
     ),
 )

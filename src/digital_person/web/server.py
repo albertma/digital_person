@@ -349,15 +349,19 @@ def create_app(application: Application | None = None, api_key: str = DEFAULT_AP
     @api.post("/api/library/characters/{character_id}/merge-preview")
     async def library_merge_preview(
         character_id: str,
+        material_id: str | None = Query(None),
         x_api_key: str | None = Header(None),
     ) -> dict[str, Any]:
         """合并预览：用大模型把抽取结果并进人物卡，**不落库**。
 
-        返回各维度的「修改前 / 修改后 / 新增了什么」。
+        返回各维度的「修改前 / 修改后 / 新增了什么」，
+        以及所选书的整本书关系图谱（``relation_graph``）。
         """
         key_of(x_api_key)
         try:
-            return await application.ingestion.merge_preview(character_id)
+            return await application.ingestion.merge_preview(
+                character_id, material_id=material_id
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
@@ -664,13 +668,22 @@ def create_app(application: Application | None = None, api_key: str = DEFAULT_AP
         """
         key_of(x_api_key)
         removed = application.scan.clear(character_id, material_id=material_id)
-        profiles = application.chapter_profile_store.delete_profiles(
+        profile_store = application.chapter_profile_store
+        cleared_mids = {
+            p.material_id
+            for p in profile_store.list_profiles(character_id, material_id)
+        }
+        profiles = profile_store.delete_profiles(
             character_id, material_id=material_id
         )
+        for mid in cleared_mids:
+            if not profile_store.list_profiles_for_material(mid):
+                profile_store.delete_book_story(mid)
         if material_id:
             application.relation_store.delete_material(material_id)
         else:
             application.relation_store.delete_character(character_id)
+        application.relations.invalidate()
         return {
             "deleted_events": removed,
             "deleted_profiles": profiles,
@@ -801,6 +814,7 @@ def create_app(application: Application | None = None, api_key: str = DEFAULT_AP
         ok = application.material_service.delete_material(material_id)
         if not ok:
             raise HTTPException(status_code=404, detail=f"资料不存在: {material_id}")
+        application.relations.invalidate()
         return {"ok": True, "material_id": material_id}
 
     @api.post("/api/materials/{material_id}/characters")

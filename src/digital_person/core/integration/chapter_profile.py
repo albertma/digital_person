@@ -33,6 +33,8 @@ from typing import Any, Callable
 
 from digital_person.contracts.chapter_profile import (
     KIND_LABELS,
+    BookChapterSummary,
+    BookStoryFlow,
     ChapterProfile,
     ProfileCoverage,
 )
@@ -434,6 +436,7 @@ class ChapterProfileService:
                 character_id, material.material_id, chapter_no
             )
             if old is not None and old.cache_key == key:
+                self._save_book_chapter_summary(old)
                 cached += 1
                 job.cached_chapters += 1
                 finished += 1
@@ -464,6 +467,7 @@ class ChapterProfileService:
                 )
             if profile is not None:
                 self.store.replace_profile(profile, profile.observations)
+                self._save_book_chapter_summary(profile)
                 if self.relation_store is not None and profile.relations:
                     self.relation_store.replace_chapter_relations(
                         character_id,
@@ -570,6 +574,7 @@ class ChapterProfileService:
                     "title": material.title,
                     "detail": result.synopsis.strip(),
                     "evidence": evidence,
+                    "key_points": list(result.key_points or []),
                 }
             else:
                 self._synopsis_cache[synopsis_key] = None
@@ -586,6 +591,14 @@ class ChapterProfileService:
                     "chars": len(synopsis_item["detail"]),
                 }
             )
+
+        # 每本书一份：分章故事摘要 + 总体故事流程，落进 book_* 表。
+        self.sync_book_story(
+            material.material_id,
+            title=material.title,
+            synopsis=(synopsis_item or {}).get("detail", ""),
+            key_points=(synopsis_item or {}).get("key_points") or None,
+        )
 
         self._write_facts(character_id, material.material_id, aggregated)
         if self.relation_service is not None:
@@ -1115,6 +1128,133 @@ class ChapterProfileService:
             }
         )
         return aliases
+
+    # ── 书级故事摘要 / 总体故事流程 ────────────
+    def _save_book_chapter_summary(self, profile: ChapterProfile) -> None:
+        """把一章的 story_line / turning_point 写进书级分章摘要表。"""
+        if not profile.material_id or not profile.chapter_no:
+            return
+        summary = (profile.story_line or "").strip()
+        turning = (profile.turning_point or "").strip()
+        if not summary and not turning:
+            return
+        self.store.upsert_book_chapter_summary(
+            BookChapterSummary(
+                material_id=profile.material_id,
+                chapter_no=profile.chapter_no,
+                chapter_title=(profile.chapter_title or "").strip(),
+                summary=summary,
+                turning_point=turning,
+                source_character_id=profile.character_id,
+                updated_at=_now(),
+            )
+        )
+
+    def _best_chapter_profiles(
+        self, material_id: str
+    ) -> dict[int, ChapterProfile]:
+        """每章挑一份最完整的章级档案（同一本书可能被多人扫过）。"""
+        best: dict[int, ChapterProfile] = {}
+        for profile in self.store.list_profiles_for_material(material_id):
+            if not profile.chapter_no:
+                continue
+            current = best.get(profile.chapter_no)
+            score = len((profile.story_line or "").strip()) + len(
+                (profile.turning_point or "").strip()
+            )
+            old_score = (
+                len((current.story_line or "").strip())
+                + len((current.turning_point or "").strip())
+                if current is not None
+                else -1
+            )
+            if current is None or score > old_score:
+                best[profile.chapter_no] = profile
+        return best
+
+    def _book_synopsis_fallback(self, material_id: str) -> str:
+        """旧库回填时找一份可用的全书梗概。"""
+        material = self.material_store.get_material(material_id)
+        if material is not None and (material.summary or "").strip():
+            return material.summary.strip()
+        facts = self.material_store.list_facts(
+            material_id=material_id, category=STORY_SYNOPSIS_CATEGORY
+        )
+        texts = [(f.detail or "").strip() for f in facts if (f.detail or "").strip()]
+        return max(texts, key=len) if texts else ""
+
+    def sync_book_story(
+        self,
+        material_id: str,
+        title: str = "",
+        synopsis: str = "",
+        key_points: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """把书级分章摘要与总体故事流程写进数据库（幂等，不调模型）。"""
+        best = self._best_chapter_profiles(material_id)
+        for profile in best.values():
+            self._save_book_chapter_summary(profile)
+
+        material = self.material_store.get_material(material_id)
+        title = title or (material.title if material is not None else "")
+        chapters = self.store.list_book_chapter_summaries(material_id)
+        existing = self.store.get_book_story_flow(material_id)
+
+        final_synopsis = (synopsis or "").strip()
+        if not final_synopsis and existing is not None:
+            final_synopsis = (existing.synopsis or "").strip()
+        if not final_synopsis and material is not None:
+            final_synopsis = (material.summary or "").strip()
+        if not final_synopsis:
+            final_synopsis = self._book_synopsis_fallback(material_id)
+
+        points = [p.strip() for p in (key_points or []) if (p or "").strip()]
+        if not points and existing is not None:
+            points = [p.strip() for p in existing.key_points if (p or "").strip()]
+        if not points:
+            points = [
+                (
+                    f"第{c.chapter_no}章"
+                    + (f"（{c.chapter_title}）" if c.chapter_title else "")
+                    + f"：{c.turning_point}"
+                )
+                for c in chapters
+                if (c.turning_point or "").strip()
+            ]
+
+        if final_synopsis or points or chapters:
+            self.store.upsert_book_story_flow(
+                BookStoryFlow(
+                    material_id=material_id,
+                    title=title,
+                    synopsis=final_synopsis,
+                    key_points=points,
+                    updated_at=_now(),
+                )
+            )
+        return self.book_story(material_id, sync=False)
+
+    def book_story(
+        self, material_id: str, sync: bool = True
+    ) -> dict[str, Any]:
+        """读取一本书的分章故事摘要与总体故事流程；缺失时从档案回填。"""
+        chapters = self.store.list_book_chapter_summaries(material_id)
+        flow = self.store.get_book_story_flow(material_id)
+        if sync and not chapters:
+            return self.sync_book_story(material_id)
+        if sync and (flow is None or not flow.key_points):
+            return self.sync_book_story(material_id)
+        material = self.material_store.get_material(material_id)
+        if flow is None:
+            flow = BookStoryFlow(
+                material_id=material_id,
+                title=material.title if material is not None else "",
+                synopsis=(material.summary if material is not None else "") or "",
+            )
+        return {
+            "flow": flow.model_dump(mode="json"),
+            "chapters": [c.model_dump(mode="json") for c in chapters],
+        }
 
     def _write_facts(
         self,

@@ -148,6 +148,30 @@ class ChapterProfile(BaseModel):
         return "\n".join(parts)
 
 
+class BookChapterSummary(BaseModel):
+    """**一本书的一章**的故事摘要（不挂在某个人物下）。"""
+
+    material_id: str
+    chapter_no: int = 0
+    chapter_title: str = ""
+    summary: str = Field(default="", description="这一章发生了什么")
+    turning_point: str = Field(default="", description="这一章的转折 / 落点")
+    source_character_id: str = ""
+    updated_at: str = ""
+
+
+class BookStoryFlow(BaseModel):
+    """**一本书一份**的总体故事流程：全书梗概 + 按顺序的关键节点。"""
+
+    material_id: str
+    title: str = ""
+    synopsis: str = Field(default="", description="全书梗概")
+    key_points: list[str] = Field(
+        default_factory=list, description="按故事顺序排列的关键节点"
+    )
+    updated_at: str = ""
+
+
 class ProfileCoverage(BaseModel):
     """章节优先链路的覆盖度报告。
 

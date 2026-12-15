@@ -289,6 +289,16 @@ def build_application(
         relation_service=relations,
     )
     api = APIGateway(interaction, story, pipeline, identity, participation)
+    chapter_profile = ChapterProfileService(
+        chapter_profile_store,
+        scan_store,
+        material_store,
+        structured,
+        concurrency=config.scan_concurrency,
+        relation_store=relation_store,
+        relation_service=relations,
+        kind_retry_limit=config.scan_kind_retry_limit,
+    )
 
     return Application(
         bus=bus,
@@ -330,18 +340,15 @@ def build_application(
         options=options,
         profiles=profiles,
         ingestion=ingestion,
-        material_service=MaterialManagementService(materials, scan_store=scan_store),
-        scan=CharacterScanService(scan_store, material_store, structured),
-        chapter_profile=ChapterProfileService(
-            chapter_profile_store,
-            scan_store,
-            material_store,
-            structured,
-            concurrency=config.scan_concurrency,
+        material_service=MaterialManagementService(
+            materials,
+            scan_store=scan_store,
+            chapter_profile=chapter_profile,
+            chapter_profile_store=chapter_profile_store,
             relation_store=relation_store,
-            relation_service=relations,
-            kind_retry_limit=config.scan_kind_retry_limit,
         ),
+        scan=CharacterScanService(scan_store, material_store, structured),
+        chapter_profile=chapter_profile,
         relations=relations,
         pipeline=pipeline,
         participation=participation,

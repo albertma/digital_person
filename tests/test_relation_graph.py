@@ -130,6 +130,23 @@ def test_relation_validator_rejects_non_person_names():
     assert [o.target_name for o in out] == ["华生"]
 
 
+def test_person_name_filter_rejects_unnamed_entities():
+    """只保留有名字的人：被害者、AOC、公爵、男佣人都不是人名。"""
+    from digital_person.contracts.relation import is_plausible_person_name
+
+    for bad in (
+        "ＡＯＣ", "AOC", "被害者", "公爵", "将军", "男佣人", "私人秘书",
+        "两个孩子", "女儿", "妹妹", "地方检察官", "美国老", "那个意大利人",
+        "死胎儿", "十五号的英国",
+    ):
+        assert not is_plausible_person_name(bad), bad
+    for good in (
+        "阿姆斯特朗上校", "阿姆斯特朗太太", "阿姆斯特朗家",
+        "赫尔克里·波洛 Hercule Poirot", "施密特", "黛西",
+    ):
+        assert is_plausible_person_name(good), good
+
+
 def test_relation_validator_rejects_self_and_bad_enum():
     """不能和自己建立关系；非法枚举降级而不是整条丢弃。"""
     from digital_person.core.bu.chapter_profile.relation_validator import (
@@ -240,6 +257,77 @@ async def test_graph_filters_non_person_nodes(app):
         "十五号" not in f"{e['source_name']}{e['target_name']}"
         for e in graph["edges"]
     )
+
+
+@pytest.mark.asyncio
+async def test_bilingual_name_and_alias_variant_resolve_to_self(app):
+    """人物卡叫「赫尔克里·波洛 Hercule Poirot」，关系里写「赫卡尔波洛」也要认出来。"""
+    from digital_person.contracts.library import CharacterEntry
+    from digital_person.contracts.relation import RelationState
+
+    app.material_store.upsert_character(
+        CharacterEntry(
+            character_id="holmes",
+            name="赫尔克里·波洛 Hercule Poirot",
+            aliases=["波洛"],
+        )
+    )
+    app.relation_store.replace_states(
+        "holmes",
+        "m1",
+        [
+            RelationState(
+                character_id="holmes",
+                material_id="m1",
+                source_name="赫卡尔波洛",
+                target_name="华生",
+                relation_type="friend",
+                change_kind="sustained",
+                from_chapter=1,
+            )
+        ],
+    )
+    graph = app.relations.graph("holmes", "m1")
+    self_node = next(n for n in graph["nodes"] if n["kind"] == "self")
+    assert self_node["name"] == "赫尔克里·波洛"
+    assert graph["edges"], "波洛不应该孤立"
+    assert graph["edges"][0]["source_name"] == "赫尔克里·波洛"
+
+
+@pytest.mark.asyncio
+async def test_family_name_is_split_by_context(app):
+    """阿姆斯特朗是姓：按上下文拆成上校 / 太太 / 家，错字也归并。"""
+    from digital_person.contracts.relation import RelationState
+
+    def state(source, target, summary):
+        return RelationState(
+            character_id="holmes",
+            material_id="m1",
+            source_name=source,
+            target_name=target,
+            relation_type="other",
+            change_kind="sustained",
+            summary=summary,
+            from_chapter=1,
+        )
+
+    app.relation_store.replace_states(
+        "holmes",
+        "m1",
+        [
+            state("阿姆斯特朗", "海琳娜", "海琳娜是阿姆斯特朗太太的妹妹。"),
+            state("阿巴思诺特", "阿姆斯特朗", "他知道阿姆斯特朗上校的为人。"),
+            state("哈特曼", "阿姆斯特朗", "哈特曼曾与阿姆斯特朗家有关联。"),
+            state("德贝汉", "阿姆思特朗家", "德贝汉住在阿姆思特朗家。"),
+        ],
+    )
+    graph = app.relations.graph("holmes", "m1")
+    names = {n["name"] for n in graph["nodes"]}
+    assert "阿姆斯特朗上校" in names
+    assert "阿姆斯特朗太太" in names
+    assert "阿姆斯特朗家" in names
+    assert "阿姆斯特朗" not in names, "光秃秃的姓不该单独成节点"
+    assert "阿姆思特朗家" not in names, "音译错字应归并"
 
 
 # ── 聚合与回溯 ──────────────────────────────────────
@@ -486,6 +574,22 @@ async def test_relations_do_not_merge_across_books():
     states = app.relation_store.list_states("holmes")
     assert {s.material_id for s in states} == {"m1", "m2"}
 
+    # 每本书各自一份书级图谱，已经归并好并落库，不挂在扫描主体下。
+    first_book = app.relation_store.list_book_states("m1")
+    second_book = app.relation_store.list_book_states("m2")
+    assert first_book and second_book
+    assert {s.material_id for s in first_book} == {"m1"}
+    assert {s.material_id for s in second_book} == {"m2"}
+    assert len(first_book) == 3
+    assert len(second_book) == 2
+    assert {s.character_id for s in first_book + second_book} == {""}
+    first_graph = app.relations.graph("holmes", "m1")
+    second_graph = app.relations.graph("holmes", "m2")
+    assert first_graph["material_id"] == "m1"
+    assert first_graph["edges"]
+    assert second_graph["edges"]
+    assert {e["material_id"] for e in first_graph["edges"]} == {"m1"}
+
 
 # ── 合并进人物卡 ────────────────────────────────────
 @pytest.mark.asyncio
@@ -498,6 +602,14 @@ async def test_merge_preview_and_card_carry_relation(app):
     preview = await app.ingestion.merge_preview("holmes")
     groups = {d["group"] for d in preview["dimensions"]}
     assert "关系" in groups, groups
+    # 合并预览带上整本书图谱，最后一步能看到书里的所有人物。
+    graph = preview["relation_graph"]
+    assert graph["material_id"] == "m1"
+    assert graph["edges"]
+    names = {n["name"] for n in graph["nodes"]}
+    assert "华生" in names
+    works = {w["material_id"] for w in preview["relation_works"]}
+    assert works == {"m1"}
 
     await app.ingestion.merge_apply("holmes")
     saved = app.cards.get("holmes")

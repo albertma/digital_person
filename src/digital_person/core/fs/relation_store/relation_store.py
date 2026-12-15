@@ -15,11 +15,14 @@ from digital_person.contracts.relation import (
 from digital_person.core.fs.database.database_base import ConnectionBase
 from digital_person.core.fs.database.relation_model import (
     ALL_TABLES,
+    BOOK_RELATIONS_DDL,
     CHARACTER_RELATIONS_DDL,
     CHAPTER_RELATIONS_DDL,
     RELATION_TABLES,
+    TABLE_BOOK_RELATIONS,
     TABLE_CHARACTER_RELATIONS,
     TABLE_CHAPTER_RELATIONS,
+    row_to_book_state,
     row_to_relation_observation,
     row_to_relation_state,
 )
@@ -36,16 +39,19 @@ from digital_person.core.fs.relation_store.relation_store_base import (
 __all__ = [
     "ALL_TABLES",
     "BOOK_END",
+    "BOOK_RELATIONS_DDL",
     "CHARACTER_RELATIONS_DDL",
     "CHAPTER_RELATIONS_DDL",
     "RELATION_TABLES",
     "RelationRepo",
     "RelationStore",
     "RelationStoreBase",
+    "TABLE_BOOK_RELATIONS",
     "TABLE_CHARACTER_RELATIONS",
     "TABLE_CHAPTER_RELATIONS",
     "relation_id_for",
     "relation_migrations",
+    "row_to_book_state",
     "row_to_relation_observation",
     "row_to_relation_state",
     "state_id_for",
@@ -54,7 +60,7 @@ __all__ = [
 
 def relation_ddl() -> str:
     """本模块的全部 DDL（按建表顺序）。"""
-    return CHAPTER_RELATIONS_DDL + CHARACTER_RELATIONS_DDL
+    return CHAPTER_RELATIONS_DDL + CHARACTER_RELATIONS_DDL + BOOK_RELATIONS_DDL
 
 
 def relation_migrations() -> list:
@@ -166,6 +172,12 @@ class RelationStore(RelationStoreBase):
     def list_scopes(self, material_id: str) -> list[dict[str, Any]]:
         return self.repo.list_scopes(material_id)
 
+    def list_chapter_material_ids(self) -> list[str]:
+        return self.repo.list_chapter_material_ids()
+
+    def list_chapter_scopes(self, material_id: str) -> list[dict[str, Any]]:
+        return self.repo.list_chapter_scopes(material_id)
+
     def list_states(
         self, character_id: str, material_id: str | None = None
     ) -> list[RelationState]:
@@ -186,6 +198,27 @@ class RelationStore(RelationStoreBase):
         self, character_id: str, material_id: str | None = None
     ) -> int:
         return self.repo.count_states(character_id, material_id)
+
+    def list_chapter_relations_for_material(
+        self, material_id: str
+    ) -> list[RelationObservation]:
+        return self.repo.list_chapter_relations_for_material(material_id)
+
+    def replace_book_states(
+        self, material_id: str, states: list[RelationState]
+    ) -> int:
+        return self.repo.replace_book_states(material_id, states)
+
+    def list_book_states(self, material_id: str) -> list[RelationState]:
+        return self.repo.list_book_states(material_id)
+
+    def snapshot_book(
+        self, material_id: str, at_chapter: int | None = None
+    ) -> list[RelationState]:
+        return self.repo.snapshot_book(material_id, at_chapter)
+
+    def list_book_material_ids(self) -> list[str]:
+        return self.repo.list_book_material_ids()
 
     def delete_material(self, material_id: str) -> int:
         return self.repo.delete_material(material_id)

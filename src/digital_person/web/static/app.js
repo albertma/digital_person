@@ -56,7 +56,13 @@ const state = {
     data: null,
     timer: null,
     // 关系图的视图状态：缩放 / 平移 / 节点位置 / 选中边。
-    view: { scale: 1, tx: 0, ty: 0, positions: {}, signature: '', selected: null },
+    view: { scale: 1, tx: 0, ty: 0, positions: {}, signature: '', selected: null, showLabels: true },
+  },
+  // 合并预览里「修改后的关系图谱」：整本书图谱 + 当前书/标签开关。
+  mergeRel: {
+    materialId: '',
+    preview: null,
+    showLabels: true,
   },
   // 后端下发的可选项（类别 / 标签 / 模板）。
   // 前端**不写死**这些——后端加一项，这里自动多一项。
@@ -214,6 +220,25 @@ $('#relFormedOnly').addEventListener('change', () => {
   state.rel.formedOnly = !!$('#relFormedOnly').checked;
   if (state.rel.data) renderRelations(state.rel.data);
 });
+$('#relShowLabels').addEventListener('change', () => {
+  if (!state.rel.view) return;
+  state.rel.view.showLabels = !!$('#relShowLabels').checked;
+  if (state.rel.data) renderRelations(state.rel.data);
+});
+const mergeRelWork = $('#mergeRelWork');
+if (mergeRelWork) {
+  mergeRelWork.addEventListener('change', () => {
+    state.mergeRel.materialId = mergeRelWork.value;
+    loadMergeRelationGraph();
+  });
+}
+const mergeRelShowLabels = $('#mergeRelShowLabels');
+if (mergeRelShowLabels) {
+  mergeRelShowLabels.addEventListener('change', () => {
+    state.mergeRel.showLabels = !!mergeRelShowLabels.checked;
+    if (state.mergeRel.preview) renderMergedRelationGraph(state.mergeRel.preview);
+  });
+}
 
 $$('.tab').forEach((tab) => {
   tab.addEventListener('click', () => {
@@ -462,8 +487,9 @@ async function openProfile(characterId) {
     formedOnly: false,
     data: null,
     timer: null,
-    view: { scale: 1, tx: 0, ty: 0, positions: {}, signature: '', selected: null },
+    view: { scale: 1, tx: 0, ty: 0, positions: {}, signature: '', selected: null, showLabels: true },
   };
+  state.mergeRel = { materialId: '', preview: null, showLabels: true };
   showCardsView('profileStep');
   switchProfileTab('profile');
   const box = $('#profileBody');
@@ -732,6 +758,13 @@ function resetMergeView() {
     graph.innerHTML = '';
     graph.classList.add('hidden');
   }
+  const workSel = $('#mergeRelWork');
+  if (workSel) workSel.innerHTML = '';
+  const relHint = $('#mergeRelHint');
+  if (relHint) relHint.textContent = '';
+  const showLabels = $('#mergeRelShowLabels');
+  if (showLabels) showLabels.checked = true;
+  state.mergeRel = { materialId: '', preview: null, showLabels: true };
   if (actions) actions.classList.add('hidden');
   if (hint) hint.textContent = '';
   if (block) block.classList.remove('hidden');
@@ -747,7 +780,10 @@ async function runMergePreview() {
   hint.textContent = '正在合并并重新归纳…（两次模型调用，约需一分钟）';
   renderMergeSteps(null);
   try {
-    const res = await api(`/api/library/characters/${cid}/merge-preview`, {
+    const q = state.rel.materialId
+      ? `?material_id=${encodeURIComponent(state.rel.materialId)}`
+      : '';
+    const res = await api(`/api/library/characters/${cid}/merge-preview${q}`, {
       method: 'POST',
       body: {},
     });
@@ -801,19 +837,85 @@ function renderMergeSteps(res) {
     res ? '① 合并条目 ✓　② 重新归纳 ✓' : '① 合并条目 …　② 重新归纳 …'));
 }
 
-/** 合并预览里的「修改后的关系图谱」（按 res.card.relationships 绘制）。 */
+/** 合并预览里的「修改后的关系图谱」。
+ *
+ * 画的是**所选书的整本书关系图谱**（已持久化在 book_relations）：
+ * 书里所有有情节作用的人物都会出现，高亮的是确认写入后人物卡上会有的关系。
+ * 旧数据没有 relation_graph 时退回到按 card.relationships 画星形图。
+ */
 function renderMergedRelationGraph(res) {
   const box = $('#mergeRelationGraph');
   if (!box) return;
   box.innerHTML = '';
   const card = (res && res.card) || {};
   const rels = card.relationships || [];
+  const graph = res && res.relation_graph;
+  state.mergeRel.preview = res || null;
+
+  const workSel = $('#mergeRelWork');
+  const works = (res && res.relation_works) || [];
+  if (workSel) {
+    workSel.innerHTML = '';
+    for (const w of works) {
+      const opt = document.createElement('option');
+      opt.value = w.material_id;
+      opt.textContent = `${w.title}（${w.edges || 0} 条）`;
+      workSel.appendChild(opt);
+    }
+    if (graph && graph.material_id) {
+      workSel.value = graph.material_id;
+      state.mergeRel.materialId = graph.material_id;
+    } else if (works.length) {
+      workSel.value = works[0].material_id;
+      state.mergeRel.materialId = works[0].material_id;
+    }
+  }
+
+  if (graph) {
+    const edges = graph.edges || [];
+    const { nodes, links } = relGraphModel(graph, edges);
+    const selfIds = new Set(
+      (graph.nodes || []).filter((n) => n.kind === 'self').map((n) => n.id),
+    );
+    const mid = graph.material_id || '';
+    for (const link of links) {
+      const edge = link.edge || {};
+      link.card =
+        selfIds.has(link.source)
+        && rels.some(
+          (rel) =>
+            rel.target === edge.target_name
+            && (!rel.material_id || !mid || rel.material_id === mid),
+        );
+    }
+    const positions = relLayout(nodes, links, REL_VIEW.width, REL_VIEW.height);
+    const communities = relCommunities(nodes, links);
+    box.innerHTML = relSvg(nodes, links, positions, {
+      title: '修改后的关系图谱',
+      arrowPrefix: 'mergeRelArrow',
+      silPrefix: 'merge-',
+      culture: cultureOf(
+        card.meta && card.meta.nation,
+        card.meta && card.meta.role,
+      ),
+      communities,
+      hasCard: links.some((l) => l.card),
+      showLabels: state.mergeRel.showLabels !== false,
+    });
+    box.classList.remove('hidden');
+    const hint = $('#mergeRelHint');
+    if (hint) {
+      const marked = links.filter((l) => l.card).length;
+      hint.textContent = `${nodes.length} 人 · ${links.length} 条关系 · 高亮 ${marked} 条人物卡关系`;
+    }
+    return;
+  }
+
+  // 兼容旧数据（或没有整书图谱时）：按人物卡关系画星形图。
   box.classList.toggle('hidden', !rels.length);
   if (!rels.length) {
     box.classList.remove('hidden');
-    box.appendChild(
-      el('p', 'x-muted', '合并后人物卡上还没有关系。'),
-    );
+    box.appendChild(el('p', 'x-muted', '合并后人物卡上还没有关系。'));
     return;
   }
 
@@ -845,7 +947,8 @@ function renderMergedRelationGraph(res) {
       label: rel.relation || '',
       polarity: rel.polarity || 'neutral',
       ended: rel.status === 'ended',
-      edge: { target_name: rel.target || '', state: rel },
+      card: true,
+      edge: { source_name: selfName, target_name: rel.target || '', state: rel },
     };
   });
   const positions = relLayout(nodes, links, REL_VIEW.width, REL_VIEW.height);
@@ -857,7 +960,31 @@ function renderMergedRelationGraph(res) {
       card.meta && card.meta.nation,
       card.meta && card.meta.role,
     ),
+    showLabels: state.mergeRel.showLabels !== false,
   });
+}
+
+/** 合并预览里切换书时，按所选书取整本书关系图谱。 */
+async function loadMergeRelationGraph() {
+  const cid = state.profileId;
+  const sel = $('#mergeRelWork');
+  const mid = (sel && sel.value) || state.mergeRel.materialId || '';
+  if (!cid || !mid) return;
+  const hint = $('#mergeRelHint');
+  if (hint) hint.textContent = '加载中…';
+  try {
+    const graph = await api(
+      `/api/library/characters/${cid}/relations?material_id=${encodeURIComponent(mid)}`,
+    );
+    const prev = state.mergeRel.preview || {};
+    renderMergedRelationGraph({
+      ...prev,
+      relation_graph: graph,
+      relation_works: graph.works || prev.relation_works || [],
+    });
+  } catch (err) {
+    if (hint) hint.textContent = '加载失败：' + err.message;
+  }
 }
 
 /** 渲染「修改前 / 修改后」对比。 */
@@ -2489,7 +2616,7 @@ function renderScanRelations(items) {
         el(
           'span',
           'rel-edge-type',
-          relLabel('relation_types', item.relation_type),
+          item.label || relLabel('relation_types', item.relation_type),
         ),
       );
       const span = item.until_chapter
@@ -3070,7 +3197,7 @@ function relSvg(nodes, links, positions, options = {}) {
 
   const culture = options.culture || 'neutral';
   const silPrefix = options.silPrefix || '';
-  let out = `<svg viewBox="0 0 ${width} ${height}" class="rel-svg" role="img" aria-label="${esc(options.title || '人物关系图')}">`;
+  let out = `<svg viewBox="0 0 ${width} ${height}" class="rel-svg${options.hasCard ? ' has-card-edges' : ''}" role="img" aria-label="${esc(options.title || '人物关系图')}">`;
   out += '<defs>';
   if (typeof SILHOUETTE_LIBRARY !== 'undefined') {
     out += SILHOUETTE_LIBRARY.symbolDefs(silPrefix);
@@ -3108,11 +3235,13 @@ function relSvg(nodes, links, positions, options = {}) {
       relRadius(nodeById.get(link.target)) + 5,
     );
     const geo = relBezier(a, b, i);
-    out += `<path class="rel-link ${link.polarity}${link.ended ? ' is-ended' : ''}" data-edge="${i}" data-source="${esc(link.source)}" data-target="${esc(link.target)}" d="${geo.d}" marker-end="url(#${arrow}-${link.polarity})"><title>${esc(link.edge.source_name)} → ${esc(link.edge.target_name)}${link.label ? ' · ' + esc(link.label) : ''}</title></path>`;
-    // 边多的时候满屏都是同一种关系名，反而看不清结构。
-    // 只在小图里显示边标签；大图靠悬停 tooltip 和右侧详情。
-    if (link.label && links.length <= 10) {
-      out += `<text class="rel-svg-edge" data-edge-label="${i}" x="${geo.lx.toFixed(1)}" y="${(geo.ly - 5).toFixed(1)}" text-anchor="middle">${esc(link.label)}</text>`;
+    out += `<path class="rel-link ${link.polarity}${link.ended ? ' is-ended' : ''}${link.card ? ' is-card' : ''}" data-edge="${i}" data-source="${esc(link.source)}" data-target="${esc(link.target)}" d="${geo.d}" marker-end="url(#${arrow}-${link.polarity})"><title>${esc(link.edge.source_name)} → ${esc(link.edge.target_name)}${link.label ? ' · ' + esc(link.label) : ''}</title></path>`;
+    // 关系标签直接写在线上（可由工具栏「关系标签」开关控制）；
+    // 太长的标签截断显示，完整文字看悬停 tooltip / 右侧详情。
+    if (link.label && options.showLabels !== false) {
+      const text = String(link.label);
+      const shown = text.length > 10 ? `${text.slice(0, 10)}…` : text;
+      out += `<text class="rel-svg-edge" data-edge-label="${i}" x="${geo.lx.toFixed(1)}" y="${(geo.ly - 5).toFixed(1)}" text-anchor="middle">${esc(shown)}</text>`;
     }
   });
 
@@ -3406,6 +3535,7 @@ function renderRelGraph(res, edges) {
     culture: cultureOf(state.profileNation, state.profileRole),
     silPrefix: 'rel-',
     communities,
+    showLabels: state.rel.view.showLabels !== false,
   });
   attachRelGraph(box, links, nodes, positions, communities);
   applyRelTransform();
@@ -3426,6 +3556,10 @@ function renderRelLegend() {
   ended.appendChild(el('span', 'rel-legend-dash'));
   ended.appendChild(el('span', '', '已结束'));
   box.appendChild(ended);
+  const arrow = el('span', 'rel-legend-item rel-legend-arrow');
+  arrow.appendChild(el('span', 'rel-legend-arrow-icon', '→'));
+  arrow.appendChild(el('span', '', 'A → B：A 对 B 的关系（有方向）'));
+  box.appendChild(arrow);
 }
 
 function renderRelEdges(res, edges) {
@@ -3445,7 +3579,11 @@ function renderRelEdges(res, edges) {
       : edge.target_name;
     row.appendChild(el('span', 'rel-edge-name', pair));
     row.appendChild(
-      el('span', 'rel-edge-type', relLabel('relation_types', edge.state.relation_type)),
+      el(
+        'span',
+        'rel-edge-type',
+        edge.state.label || relLabel('relation_types', edge.state.relation_type),
+      ),
     );
     row.appendChild(el('span', 'rel-edge-since', `第 ${relFirstChapter(edge)} 章起`));
     row.addEventListener('click', () => renderRelationDetail(edge));
@@ -4121,6 +4259,47 @@ async function openMaterialDetail(materialId) {
     });
     linkBlock.appendChild(addBtn);
     box.appendChild(linkBlock);
+
+    // 总体故事流程（每本书一份，已保存到数据库）
+    const flow = d.story_flow || {};
+    const flowBlock = el('div', 'form-block');
+    flowBlock.appendChild(el('h4', null, '总体故事流程'));
+    if (flow.synopsis) {
+      flowBlock.appendChild(el('p', 'story-flow-synopsis', flow.synopsis));
+    }
+    const keyPoints = flow.key_points || [];
+    if (keyPoints.length) {
+      const ol = el('ol', 'story-flow-steps');
+      for (const point of keyPoints) ol.appendChild(el('li', '', point));
+      flowBlock.appendChild(ol);
+    }
+    if (!flow.synopsis && !keyPoints.length) {
+      flowBlock.appendChild(el('p', 'x-muted', '完成深度扫描后生成全书故事流程。'));
+    }
+    box.appendChild(flowBlock);
+
+    // 分章节故事摘要（每本书一份，已保存到数据库）
+    const chapters = d.story_chapters || [];
+    const storyBlock = el('div', 'form-block');
+    storyBlock.appendChild(el('h4', null, `分章节故事摘要（${chapters.length}）`));
+    if (!chapters.length) {
+      storyBlock.appendChild(el('p', 'x-muted', '完成深度扫描后生成逐章故事摘要。'));
+    }
+    for (const ch of chapters) {
+      const item = el('div', 'story-chapter');
+      const head = el('div', 'story-chapter-head');
+      head.appendChild(el('span', 'story-chapter-no', `第 ${ch.chapter_no} 章`));
+      if (ch.chapter_title) {
+        head.appendChild(el('span', 'story-chapter-title', ch.chapter_title));
+      }
+      item.appendChild(head);
+      if (ch.summary) item.appendChild(el('div', 'story-chapter-summary', ch.summary));
+      if (ch.turning_point) {
+        item.appendChild(el('div', 'story-chapter-turn', `落点：${ch.turning_point}`));
+      }
+      storyBlock.appendChild(item);
+    }
+    box.appendChild(storyBlock);
 
     // 正文预览
     const prev = el('div', 'form-block');

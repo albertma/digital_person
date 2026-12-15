@@ -241,11 +241,15 @@ class CharacterIngestionService:
         }
 
     # ── 合并进已发布的人物卡 ─────────────────────
-    async def merge_preview(self, character_id: str) -> dict[str, Any]:
+    async def merge_preview(
+        self, character_id: str, material_id: str | None = None
+    ) -> dict[str, Any]:
         """合并预览：现有内容 vs 合并 + 重新归纳后的内容。**不落库。**
 
         合并本身是两步模型调用（合并条目 → 重新总结提取），
         预览结果缓存下来，确认写入时直接复用，不再调模型。
+        ``relation_graph`` 附带所选书的**整本书关系图谱**（已持久化在
+        ``book_relations``），让最后一步也能看到书里的其他人物。
         """
         card = self.cards.get(character_id)
         if card is None:
@@ -256,6 +260,17 @@ class CharacterIngestionService:
         merged, diffs = await self.library.merge_card(
             card, facts, relations=relations
         )
+        works: list[dict[str, Any]] = []
+        relation_graph: dict[str, Any] | None = None
+        if self.relation_service is not None:
+            works = self.relation_service.works(character_id)
+            mid = material_id or (
+                works[0]["material_id"] if works else ""
+            )
+            if mid:
+                relation_graph = self.relation_service.graph(
+                    character_id, mid, 0
+                )
         preview = {
             "character_id": character_id,
             "name": card.meta.name,
@@ -264,6 +279,8 @@ class CharacterIngestionService:
             "pending_facts": len(facts),
             "dimensions": [d.model_dump(mode="json") for d in diffs],
             "card": merged.model_dump(mode="json"),
+            "relation_works": works,
+            "relation_graph": relation_graph,
         }
         # 记下这次预览——用户点「确认写入」时直接复用，
         # 不用再调一次大模型（一次要几十秒，还可能算出不一样的结果）

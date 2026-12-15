@@ -34,12 +34,21 @@ class MaterialManagementService:
         self,
         library: MaterialLibraryServiceBase,
         scan_store: Any | None = None,
+        chapter_profile: Any | None = None,
+        chapter_profile_store: Any | None = None,
+        relation_store: Any | None = None,
     ) -> None:
         self.library = library
         #: FS-16 扫描存储（可选）。
         #: 删资料时要把它的场景树和事件账本一起删——
         #: 不删就留下一堆没人认领的孤儿行。
         self.scan_store = scan_store
+        #: IS-14 章节优先提取服务（可选）——详情页要展示书级故事摘要/流程。
+        self.chapter_profile = chapter_profile
+        #: FS-17 章级档案存储（可选）——删资料时级联清理。
+        self.chapter_profile_store = chapter_profile_store
+        #: FS-18 关系存储（可选）——删资料时级联清理。
+        self.relation_store = relation_store
 
     # ── 上传 ───────────────────────────────────
     def upload(
@@ -109,6 +118,20 @@ class MaterialManagementService:
             }
             for c in chunks
         ]
+        # 每本书的分章故事摘要 + 总体故事流程（已落库；旧库首次读取时按档案回填）
+        if self.chapter_profile is not None:
+            story = self.chapter_profile.book_story(material_id)
+            row["story_flow"] = story["flow"]
+            row["story_chapters"] = story["chapters"]
+        else:
+            row["story_flow"] = {
+                "material_id": material.material_id,
+                "title": material.title,
+                "synopsis": material.summary or "",
+                "key_points": [],
+                "updated_at": "",
+            }
+            row["story_chapters"] = []
         return row
 
     # ── 关联 ───────────────────────────────────
@@ -126,6 +149,10 @@ class MaterialManagementService:
         if ok and self.scan_store is not None:
             # 扫描痕迹要跟着资料一起走
             self.scan_store.delete_material(material_id)
+        if ok and self.chapter_profile_store is not None:
+            self.chapter_profile_store.delete_material(material_id)
+        if ok and self.relation_store is not None:
+            self.relation_store.delete_material(material_id)
         return ok
 
     # ── 内部 ───────────────────────────────────

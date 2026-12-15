@@ -16,6 +16,8 @@ from __future__ import annotations
 from typing import Any
 
 from digital_person.contracts.chapter_profile import (
+    BookChapterSummary,
+    BookStoryFlow,
     ChapterObservation,
     ChapterProfile,
 )
@@ -24,11 +26,17 @@ from digital_person.core.fs.chapter_profile_store.chapter_profile_store_base imp
 )
 from digital_person.core.fs.database.chapter_profile_model import (
     ALL_TABLES,
+    BOOK_CHAPTER_SUMMARIES_DDL,
+    BOOK_STORY_FLOWS_DDL,
     CHAPTER_OBSERVATIONS_DDL,
     CHAPTER_PROFILES_DDL,
     SCAN_PROFILE_TABLES,
+    TABLE_BOOK_CHAPTER_SUMMARIES,
+    TABLE_BOOK_STORY_FLOWS,
     TABLE_CHAPTER_OBSERVATIONS,
     TABLE_CHAPTER_PROFILES,
+    row_to_book_chapter_summary,
+    row_to_book_story_flow,
     row_to_observation,
     row_to_profile,
 )
@@ -42,9 +50,13 @@ from digital_person.core.fs.database.database_base import ConnectionBase
 
 __all__ = [
     "ALL_TABLES",
+    "BOOK_CHAPTER_SUMMARIES_DDL",
+    "BOOK_STORY_FLOWS_DDL",
     "CHAPTER_OBSERVATIONS_DDL",
     "CHAPTER_PROFILES_DDL",
     "SCAN_PROFILE_TABLES",
+    "TABLE_BOOK_CHAPTER_SUMMARIES",
+    "TABLE_BOOK_STORY_FLOWS",
     "TABLE_CHAPTER_OBSERVATIONS",
     "TABLE_CHAPTER_PROFILES",
     "ChapterProfileRepo",
@@ -53,6 +65,8 @@ __all__ = [
     "normalize_title_sql",
     "observation_id_for",
     "profile_id_for",
+    "row_to_book_chapter_summary",
+    "row_to_book_story_flow",
     "row_to_observation",
     "row_to_profile",
 ]
@@ -60,7 +74,12 @@ __all__ = [
 
 def chapter_profile_ddl() -> str:
     """本模块的全部 DDL（按建表顺序）。"""
-    return CHAPTER_PROFILES_DDL + CHAPTER_OBSERVATIONS_DDL
+    return (
+        CHAPTER_PROFILES_DDL
+        + CHAPTER_OBSERVATIONS_DDL
+        + BOOK_CHAPTER_SUMMARIES_DDL
+        + BOOK_STORY_FLOWS_DDL
+    )
 
 
 def migrate_chapter_profile_columns(connection: ConnectionBase) -> None:
@@ -112,6 +131,11 @@ class ChapterProfileStore(ChapterProfileStoreBase):
     ) -> ChapterProfile | None:
         return self.repo.get_profile(character_id, material_id, chapter_no)
 
+    def list_profiles_for_material(
+        self, material_id: str
+    ) -> list[ChapterProfile]:
+        return self.repo.list_profiles_for_material(material_id)
+
     def list_profiles(
         self, character_id: str, material_id: str | None = None
     ) -> list[ChapterProfile]:
@@ -121,6 +145,24 @@ class ChapterProfileStore(ChapterProfileStoreBase):
         self, character_id: str, material_id: str | None = None
     ) -> int:
         return self.repo.delete_profiles(character_id, material_id)
+
+    # ── 书级故事摘要 / 总体故事流程 ────────────
+    def upsert_book_chapter_summary(self, item: BookChapterSummary) -> None:
+        return self.repo.upsert_book_chapter_summary(item)
+
+    def list_book_chapter_summaries(
+        self, material_id: str
+    ) -> list[BookChapterSummary]:
+        return self.repo.list_book_chapter_summaries(material_id)
+
+    def upsert_book_story_flow(self, flow: BookStoryFlow) -> None:
+        return self.repo.upsert_book_story_flow(flow)
+
+    def get_book_story_flow(self, material_id: str) -> BookStoryFlow | None:
+        return self.repo.get_book_story_flow(material_id)
+
+    def delete_book_story(self, material_id: str) -> int:
+        return self.repo.delete_book_story(material_id)
 
     # ── 观察项 ────────────────────────────────
     def list_observations(

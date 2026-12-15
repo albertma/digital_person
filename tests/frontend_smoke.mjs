@@ -686,7 +686,7 @@ await call('renderReviewDetail', REVIEW_DETAIL);
 {
   const box = sandbox.document.querySelector('#scanRelations');
   const text = (box && box.textContent) || '';
-  for (const needle of ['人物关系', '华生', '朋友', '第 1 章', '探针书']) {
+  for (const needle of ['人物关系', '华生', '搭档', '第 1 章', '探针书']) {
     if (!text.includes(needle)) failures.push('提取面板关系清单缺少：' + needle);
   }
 }
@@ -815,6 +815,29 @@ if (picker) {
   if (!text.includes('长期搭档')) failures.push('合并预览缺少关系改动');
 }
 
+// 合并预览：有整本书图谱时画整本书（不只人物卡那几条），并高亮人物卡关系
+{
+  const previewWithGraph = {
+    ...MERGE_PREVIEW,
+    relation_works: [{ material_id: 'm1', title: '探针书', edges: 2 }],
+    relation_graph: REL_GRAPH_CLUSTERED,
+  };
+  await call('renderMergePreview', previewWithGraph);
+  const graph = sandbox.document.querySelector('#mergeRelationGraph');
+  const svg = String((graph && graph.innerHTML) || '');
+  if (!svg.includes('哈德森') || !svg.includes('雷斯垂德')) {
+    failures.push('合并预览没有显示整本书的其他人物');
+  }
+  if (!svg.includes('has-card-edges') || !svg.includes('is-card')) {
+    failures.push('合并预览没有高亮人物卡关系');
+  }
+  const hint = sandbox.document.querySelector('#mergeRelHint');
+  const hintText = (hint && hint.textContent) || '';
+  if (!hintText.includes('4 人') || !hintText.includes('2 条关系')) {
+    failures.push('合并预览没有显示整本书图谱人数/关系数：' + hintText);
+  }
+}
+
 // 合并预览：按特性分步显示
 {
   await call('renderMergeSteps', null);
@@ -877,14 +900,15 @@ if (picker) {
   }
   const legend = sandbox.document.querySelector('#relLegend');
   const legendText = (legend && legend.textContent) || '';
-  for (const needle of ['亲近', '对立', '已结束']) {
+  for (const needle of ['亲近', '对立', '已结束', 'A → B']) {
     if (!legendText.includes(needle)) failures.push('图例缺少：' + needle);
   }
   const list = sandbox.document.querySelector('#relEdges');
   const listText = (list && list.textContent) || '';
-  for (const needle of ['探针人物 → 华生', '朋友', '第 2 章起']) {
+  for (const needle of ['探针人物 → 华生', '搭档', '第 2 章起']) {
     if (!listText.includes(needle)) failures.push('关系列表缺少：' + needle);
   }
+  if (!svg.includes('rel-svg-edge')) failures.push('关系图没有画连线上的关系标签');
   const weak = sandbox.document.querySelector('#relWeak');
   if (!((weak && weak.textContent) || '').includes('门槛')) {
     failures.push('弱关系区没有渲染门槛原因');

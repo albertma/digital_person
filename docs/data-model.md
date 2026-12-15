@@ -1,7 +1,7 @@
-# 数据模型：十四张表怎么串起来
+# 数据模型：十七张表怎么串起来
 
 > 本文档讲清楚**资料库、人物库、人物卡、深度扫描与人物关系图谱的持久化结构**：
-> 十四张表各自负责什么、在哪一层被读写、几条典型业务流怎么把它们串起来，
+> 十七张表各自负责什么、在哪一层被读写、几条典型业务流怎么把它们串起来，
 > 以及那些「看起来是 bug 其实是设计」的地方。
 
 配套文档：
@@ -21,10 +21,11 @@
 `character_cards` 单独由**人物卡模块**登记，存的是**已发布的人物卡**——
 它是运行时的唯一真相源。
 
-**章节优先抽取**另立两张表（`character_chapter_profiles` / `chapter_observations`），
-由 **FS-17 章级档案存储**登记；**人物关系图谱**又立两张
-（`chapter_relations` / `character_relations`），由 **FS-18 关系存储**登记。
-四张表与扫描表同族：各自的生命周期、查询维度不同，但**共用同一个数据库连接**。
+**章节优先抽取**另立四张表（`character_chapter_profiles` / `chapter_observations` /
+`book_chapter_summaries` / `book_story_flows`），由 **FS-17 章级档案存储**登记；
+**人物关系图谱**又立三张
+（`chapter_relations` / `character_relations` / `book_relations`），由 **FS-18 关系存储**登记。
+七张表与扫描表同族：各自的生命周期、查询维度不同，但**共用同一个数据库连接**。
 
 **深度扫描**另立四张表（`material_scenes` / `character_scenes` / `character_events` / `chapter_digests`），
 由 **FS-16 扫描存储**登记。它与 FS-14 的生命周期、查询维度都不同，
@@ -75,8 +76,18 @@
                         ▼
              chapter_relations           (章级关系观察：和谁、怎么变)
                         │  规则聚合
+                        ├──────────────────────────────┐
+                        ▼                              ▼
+             character_relations         book_relations (每本书一份，跨主体归并后落库)
+             (人物级状态区间)              (整书图谱的读取来源)
+
+        ── 书级故事（每本书一份，FS-17）──
+
+                  materials
+                        │ 1:N
                         ▼
-             character_relations         (关系状态区间：from_chapter … until_chapter)
+             book_chapter_summaries      (每本书 × 每章：故事摘要 / 落点)
+             book_story_flows            (每本书：全书梗概 / 总体故事流程关键节点)
 ```
 
 > 表名是 `material_characters` / `material_facts`——
@@ -84,7 +95,7 @@
 
 ---
 
-## 2. 十四张表的职责
+## 2. 十七张表的职责
 
 | 表 | 常量 | 职责 | 关键列 |
 |---|---|---|---|
@@ -100,8 +111,11 @@
 | 事件 | `character_events` | 事件账本：客观发生了什么 | `event_id` / `character_id` / `material_id` / `scene_id` / `chapter_no` / `seq` / `actor` / `kind` / `summary` / `quote` / `outcome` / `value_marker` / `speech_features` / `attribution` |
 | 章级档案 | `character_chapter_profiles` | 一个人物在某一章的画像 | `profile_id` / `character_id` / `material_id` / `chapter_no` / `story_line` / `turning_point` / `scenes` / `coverage` / `cache_key` |
 | 观察项 | `chapter_observations` | 章级的一条观察（聚合输入） | `observation_id` / `profile_id` / `character_id` / `material_id` / `chapter_no` / `kind` / `title` / `detail` / `quote` / `strength` |
+| 书级分章摘要 | `book_chapter_summaries` | 每本书每章的故事摘要与落点（不挂人物） | `material_id` / `chapter_no` / `chapter_title` / `summary` / `turning_point` / `updated_at` |
+| 书级故事流程 | `book_story_flows` | 每本书的总体故事流程：全书梗概 + 关键节点 | `material_id` / `title` / `synopsis` / `key_points` / `updated_at` |
 | 章级关系 | `chapter_relations` | 这一章谁和谁的关系发生了什么 | `relation_id` / `character_id` / `material_id` / `chapter_no` / `source_name` / `target_name` / `relation_type` / `change_kind` / `basis` / `quote` |
-| 关系状态 | `character_relations` | 关系的时间区间（图快照的读取来源） | `state_id` / `character_id` / `material_id` / `source_name` / `target_name` / `relation_type` / `from_chapter` / `until_chapter` / `evidence` |
+| 关系状态 | `character_relations` | 人物级关系的时间区间 | `state_id` / `character_id` / `material_id` / `source_name` / `target_name` / `relation_type` / `from_chapter` / `until_chapter` / `evidence` |
+| 书级关系图谱 | `book_relations` | 每本书一份、归并后的完整关系网络（图快照与合并预览的读取来源） | `state_id` / `material_id` / `source_name` / `target_name` / `relation_type` / `from_chapter` / `until_chapter` / `evidence` |
 
 ### 2.1 `characters` —— 草稿区，不是真相源
 
@@ -582,19 +596,24 @@ FS-16 的扫描表是**面向叙事**的（章节 / 场景 / 序号，归纳的�
 |---|---|---|
 | `character_chapter_profiles` | 这一章的故事线 / 转折 / 来源场景 / 缓存键 | `DELETE .../scan` 按人物或资料整批删 |
 | `chapter_observations` | 这一章抽到的观察项（语言 / 思考 / 行为 / 三观 / 长处 / 短处） | 随档案一起删 |
+| `book_chapter_summaries` | 每本书 × 每章的故事摘要 / 落点 | 删资料或该资料不再有章级档案时清 |
+| `book_story_flows` | 每本书的总体故事流程（全书梗概 + 有序关键节点） | 同上 |
 
 **整章替换**：重扫一章时先删该章的观察项再写。一次抽取是「这一章的完整画像」，
 增量更新会让上一轮的条目残留，用户看到的是「抽了两次的混合物」。
 
-### `chapter_relations` / `character_relations`（FS-18）
+### `chapter_relations` / `character_relations` / `book_relations`（FS-18）
 
-关系图谱是**两级结构**，理由和「观察项 → 事实」一样：
-原始观察是输入（可整章重跑替换），状态区间是派生物（可随时重建）。
+关系图谱是**三级结构**，理由和「观察项 → 事实」一样：
+原始观察是输入（可整章重跑替换），人物级状态与书级图谱是派生物（可随时重建）。
+`book_relations` **每本书一份**，不挂某个扫描主体：把所有主体的章级观察按书合并、
+归并别名 / 家族称谓后落库，是界面图谱与合并预览的读取来源。
 
 | 表 | 职责 | 关键列 |
 |---|---|---|
 | `chapter_relations` | 一章 × 一对人 × 一次变化 | `relation_id` / `chapter_no` / `source_name` / `target_name` / `change_kind` / `basis` / `quote` |
-| `character_relations` | 关系状态区间 | `state_id` / `source_name` / `target_name` / `from_chapter` / `until_chapter` / `evidence` |
+| `character_relations` | 人物级关系状态区间 | `state_id` / `source_name` / `target_name` / `from_chapter` / `until_chapter` / `evidence` |
+| `book_relations` | 每本书一份的完整关系图谱 | `state_id` / `material_id` / `source_name` / `target_name` / `from_chapter` / `until_chapter` / `evidence` |
 
 **时间语义**只有一条：
 
@@ -615,8 +634,8 @@ WHERE from_chapter <= N AND (until_chapter IS NULL OR until_chapter >= N)
 
 | 动作 | 影响 |
 |---|---|
-| `DELETE .../scan` | 章级档案、观察项、关系观察与关系状态一起清 |
-| `POST .../relations/rebuild` | 只按章级关系观察重算状态，**不调模型、不重扫** |
+| `DELETE .../scan` | 章级档案、观察项、关系观察、人物级状态与受影响书的书级图谱一起清（下次读取按剩余观察重建） |
+| `POST .../relations/rebuild` | 按章级关系观察重算人物级状态和书级图谱，**不调模型、不重扫** |
 | 重扫一章 | 该章的 `chapter_relations` 整章替换（`relation_id` 稳定，幂等） |
 
 ---

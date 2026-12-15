@@ -26,10 +26,12 @@ from digital_person.core.fs.database.database_base import TableDefinition
 # ── 表名常量 ────────────────────────────────────────
 TABLE_CHAPTER_RELATIONS = "chapter_relations"
 TABLE_CHARACTER_RELATIONS = "character_relations"
+TABLE_BOOK_RELATIONS = "book_relations"
 
 ALL_TABLES: tuple[str, ...] = (
     TABLE_CHAPTER_RELATIONS,
     TABLE_CHARACTER_RELATIONS,
+    TABLE_BOOK_RELATIONS,
 )
 
 # ── DDL ─────────────────────────────────────────────
@@ -95,6 +97,36 @@ CREATE INDEX IF NOT EXISTS idx_crel_span
 """
 
 
+# 书级关系图谱：**每本书一份**，已经归并好（去重、别名、家族称谓），
+# 不挂在某个扫描主体下。前端图谱和合并预览都读这张表。
+BOOK_RELATIONS_DDL = """
+CREATE TABLE IF NOT EXISTS book_relations (
+    state_id            TEXT PRIMARY KEY,
+    material_id         TEXT NOT NULL,
+    source_name         TEXT NOT NULL,
+    source_character_id TEXT,
+    target_name         TEXT NOT NULL,
+    target_character_id TEXT,
+    relation_type       TEXT NOT NULL DEFAULT 'other',
+    label               TEXT NOT NULL DEFAULT '',
+    attitude            TEXT NOT NULL DEFAULT '',
+    polarity            TEXT NOT NULL DEFAULT 'neutral',
+    change_kind         TEXT NOT NULL DEFAULT 'formed',
+    basis               TEXT NOT NULL DEFAULT 'other',
+    summary             TEXT NOT NULL DEFAULT '',
+    from_chapter        INTEGER NOT NULL DEFAULT 0,
+    until_chapter       INTEGER,
+    evidence            TEXT NOT NULL DEFAULT '[]',
+    created_at          TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_brel_material
+    ON book_relations(material_id);
+CREATE INDEX IF NOT EXISTS idx_brel_pair
+    ON book_relations(material_id, source_name, target_name);
+CREATE INDEX IF NOT EXISTS idx_brel_span
+    ON book_relations(material_id, from_chapter, until_chapter);
+"""
+
 # ── 行 ↔ 模型 ────────────────────────────────────────
 def row_to_relation_observation(row: Any) -> RelationObservation:
     """``chapter_relations`` 一行 → :class:`RelationObservation`。"""
@@ -148,6 +180,32 @@ def row_to_relation_state(row: Any) -> RelationState:
     )
 
 
+def row_to_book_state(row: Any) -> RelationState:
+    """``book_relations`` 一行 → :class:`RelationState`（不带扫描主体）。"""
+    return RelationState(
+        state_id=row["state_id"],
+        character_id="",
+        material_id=row["material_id"],
+        source_name=row["source_name"] or "",
+        source_character_id=row["source_character_id"],
+        target_name=row["target_name"] or "",
+        target_character_id=row["target_character_id"],
+        relation_type=row["relation_type"] or "other",
+        label=row["label"] or "",
+        attitude=row["attitude"] or "",
+        polarity=row["polarity"] or "neutral",
+        change_kind=row["change_kind"] or "formed",
+        basis=row["basis"] or "other",
+        summary=row["summary"] or "",
+        from_chapter=int(row["from_chapter"] or 0),
+        until_chapter=(
+            None if row["until_chapter"] is None else int(row["until_chapter"])
+        ),
+        evidence=json.loads(row["evidence"] or "[]"),
+        created_at=row["created_at"] or "",
+    )
+
+
 # ── 表登记 ──────────────────────────────────────────
 RELATION_TABLES: tuple[TableDefinition, ...] = (
     TableDefinition(
@@ -159,5 +217,10 @@ RELATION_TABLES: tuple[TableDefinition, ...] = (
         TABLE_CHARACTER_RELATIONS,
         CHARACTER_RELATIONS_DDL,
         row_to_relation_state,
+    ),
+    TableDefinition(
+        TABLE_BOOK_RELATIONS,
+        BOOK_RELATIONS_DDL,
+        row_to_book_state,
     ),
 )

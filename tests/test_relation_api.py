@@ -416,6 +416,21 @@ def test_relations_are_isolated_per_book(client):
 
 
 # ── 与人物卡联动 ────────────────────────────────────
+def test_material_detail_exposes_book_story(client):
+    """资料详情要带每本书的分章故事摘要和总体故事流程（来自数据库）。"""
+    mid = _scan(client)
+    detail = client.get(f"/api/materials/{mid}", headers=HEADERS)
+    assert detail.status_code == 200
+    body = detail.json()
+    chapters = body["story_chapters"]
+    assert [c["chapter_no"] for c in chapters] == [1, 2, 3]
+    assert all(c["summary"] for c in chapters)
+    flow = body["story_flow"]
+    assert flow["material_id"] == mid
+    assert flow["synopsis"]
+    assert flow["key_points"]
+
+
 def test_detail_reports_relation_works(client):
     """详情页要能拿到「有哪些书可切换」+ 逐章解析的关系清单。"""
     _scan(client)
@@ -445,8 +460,8 @@ def test_detail_reports_relation_works(client):
 
 
 def test_merge_preview_includes_relation_group(client):
-    """合并预览必须出现「关系」栏，否则写回卡的关系用户看不到。"""
-    _scan(client)
+    """合并预览必须出现「关系」栏，并带上整本书关系图谱。"""
+    mid = _scan(client)
     res = client.post(
         f"/api/library/characters/{CID}/publish", headers=HEADERS
     )
@@ -456,8 +471,13 @@ def test_merge_preview_includes_relation_group(client):
         f"/api/library/characters/{CID}/merge-preview", headers=HEADERS, json={}
     )
     assert res.status_code == 200, res.text
-    groups = {d["group"] for d in res.json()["dimensions"]}
+    body = res.json()
+    groups = {d["group"] for d in body["dimensions"]}
     assert "关系" in groups, groups
+    graph = body["relation_graph"]
+    assert graph["material_id"] == mid
+    assert graph["edges"], "合并预览的关系图不能只剩人物卡那几条"
+    assert {w["material_id"] for w in body["relation_works"]} == {mid}
 
 
 # ── 清空 ────────────────────────────────────────────

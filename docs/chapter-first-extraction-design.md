@@ -830,6 +830,8 @@ CHAPTER_PROMPT = """请整理「{name}」在第 {chapter_no} 章（{chapter_titl
    · 只是同框、没有任何关系信息 → 不写。
    每条带 source / target / relation_type / basis / summary / quote；
    source 缺省为视角人物。群像章节要把每一对明确关系都写出来。
+   只写对情节有作用的人（不写路人/无名角色/机构）；同一家族多人用
+   「名字+姓」或「姓+称谓」区分（阿姆斯特朗上校 / 阿姆斯特朗太太 / 黛西·阿姆斯特朗）。
 十、**性格**（traits）：从故事线 + 语言 + 行为里归纳稳定特质
    （「冷静克制」「重情重义」），写成特质名，不写动作、不写三观。
 
@@ -1058,6 +1060,11 @@ profile_throughline → card.profile.throughlines
 **全书梗概**：章节档案里的 `story_line` / `turning_point` 还会在最后
 按**章节顺序**汇总成一段几百字的全书梗概，落在 `story_synopsis`
 （`source_kind='scan'`），与资料库通道抽出的梗概同构。
+
+**书级故事持久化**：每本书还会单独落两份表（按 `material_id`，不挂人物）：
+`book_chapter_summaries`（每章摘要 + 落点）与 `book_story_flows`
+（全书梗概 + 有序 `key_points`，即总体故事流程）。每章跑完即写分章摘要，
+全书结束时写总体流程；旧库首次读取资料详情时从已有章级档案自动回填。
 它按 `(人物, 资料, 内容哈希)` 缓存；重扫不重复调用模型。
 
 **引文不可编造**：每章的「关键时刻」携带该章已校验的逐字引文，
