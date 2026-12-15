@@ -48,12 +48,15 @@ from digital_person.core.fs.structured_output.structured_output_base import (
 _KIND_PREFIXES = tuple(
     f"{k}{sep}"
     for k in (
+        "trait",
         "speech_habit",
         "thinking_pattern",
         "behavior_habit",
         "value",
         "worldview",
         "life_philosophy",
+        "strength",
+        "weakness",
     )
     for sep in ("｜", "|")
 )

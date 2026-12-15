@@ -32,6 +32,8 @@ FactCategory = Literal[
     "experience",
     "speech_habit",
     "thinking_habit",
+    "behavior_habit",
+    "behavior_habit",
     "values",
     "worldview",
     "life_philosophy",
@@ -45,6 +47,9 @@ FactCategory = Literal[
     # 前端把它作为独立区块渲染。
     "profile_overview",
     "profile_throughline",
+    # 章节优先链路新增的两个维度，落进人物卡的认知能力字段。
+    "strength",
+    "weakness",
 ]
 
 FACT_CATEGORIES: tuple[str, ...] = (
@@ -64,6 +69,8 @@ FACT_CATEGORIES: tuple[str, ...] = (
     # 不在 LIBRARY_CATEGORIES，也不在 SAVED_DIMENSION_GROUPS。
     "profile_overview",
     "profile_throughline",
+    "strength",
+    "weakness",
 )
 
 FACT_CATEGORY_LABELS: dict[str, str] = {
@@ -73,12 +80,15 @@ FACT_CATEGORY_LABELS: dict[str, str] = {
     "experience": "经历",
     "speech_habit": "表达习惯",
     "thinking_habit": "思考习惯",
+    "behavior_habit": "行为习惯",
     "values": "价值观",
     "worldview": "世界观",
     "life_philosophy": "人生观",
     "story_synopsis": "故事梗概",
     "profile_overview": "人物总纲",
     "profile_throughline": "行事主线",
+    "strength": "长处",
+    "weakness": "短处",
 }
 
 # 「故事梗概」是资料库通道里的**特殊类别**：
@@ -143,9 +153,12 @@ MATERIAL_CATEGORY_LABELS: dict[str, str] = {
 # 显示名也由后端下发（前端不写死）。
 SAVED_DIMENSION_GROUPS: tuple[tuple[str, str], ...] = (
     ("trait", "性格"),
-    ("worldview", "三观"),
+    ("behavior_habit", "行为习惯"),
     ("thinking_habit", "思考习惯"),
     ("speech_habit", "表达习惯"),
+    ("strength", "长处"),
+    ("weakness", "短处"),
+    ("worldview", "三观"),
     ("case", "经验"),
     ("experience", "经历"),
 )
@@ -248,6 +261,9 @@ CATEGORY_TO_GROUP: dict[str, str] = {
     "speech_habit": "speech_habit",
     "case": "case",
     "experience": "experience",
+    "behavior_habit": "behavior_habit",
+    "strength": "strength",
+    "weakness": "weakness",
 }
 
 # 抽取来源通道。

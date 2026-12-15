@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import Any
 
 from digital_person.contracts.character import CharacterCard
+from digital_person.contracts.relation import is_plausible_person_name
 from digital_person.contracts.library import (
     FACT_CATEGORY_LABELS,
     LIBRARY_CATEGORIES,
@@ -41,11 +42,17 @@ class CharacterIngestionService:
         library: CharacterLibraryServiceBase,
         cards: CharacterCardServiceBase,
         scan_store: Any | None = None,
+        relation_store: Any | None = None,
+        relation_service: Any | None = None,
     ) -> None:
         self.library = library
         self.cards = cards
         #: FS-16 扫描存储（可选）——删人物时一并清掉扫描痕迹。
         self.scan_store = scan_store
+        #: FS-18 关系存储（可选）——合并时把稳定关系带进人物卡。
+        self.relation_store = relation_store
+        #: IS-15 关系服务（可选）——按「书」取关系，任何人都能看/合并。
+        self.relation_service = relation_service
         # 最近一次合并预览的缓存：确认写入时直接复用，
         # 不用再调一次大模型
         self._merge_previews: dict[str, dict[str, Any]] = {}
@@ -245,7 +252,10 @@ class CharacterIngestionService:
             raise ValueError("这位人物还没有发布人物卡，无法合并")
         self._ensure_entry(character_id)
         facts = self.library.list_facts(character_id)
-        merged, diffs = await self.library.merge_card(card, facts)
+        relations = self._relation_items(character_id)
+        merged, diffs = await self.library.merge_card(
+            card, facts, relations=relations
+        )
         preview = {
             "character_id": character_id,
             "name": card.meta.name,
@@ -289,6 +299,148 @@ class CharacterIngestionService:
         preview["applied"] = True
         preview["card"] = merged.model_dump(mode="json")
         return preview
+
+    def _relation_items(self, character_id: str) -> list[dict[str, Any]]:
+        """稳定关系 → 合并用的结构化条目。
+
+        只带 ``active``（未结束）的关系：人物卡是「这个人是什么样」，
+        不是「他和每个人打过几次交道」；完整历史留在图谱里。
+        一次性的弱关系（复现不足）也不带——它们连主图都不上。
+        """
+        if self.relation_store is None:
+            return []
+        titles = {
+            m.material_id: m.title for m in self.library.list_materials()
+        }
+        entry = self.library.get_character(character_id)
+        self_names = set()
+        if entry is not None:
+            self_names = {entry.name, *(entry.aliases or [])}
+        if self.relation_service is not None:
+            states = self.relation_service.focal_states(character_id)
+        else:
+            states = [
+                s
+                for s in self.relation_store.list_states(character_id)
+                if is_plausible_person_name(s.source_name or "")
+                and is_plausible_person_name(s.target_name)
+            ]
+
+        by_target: dict[str, list] = {}
+        for state in states:
+            # 图谱里有别人之间的关系；人物卡只合并**本人这一端**的。
+            if (
+                state.source_name
+                and state.source_character_id != character_id
+                and state.source_name not in self_names
+            ):
+                continue
+            by_target.setdefault(state.target_name, []).append(state)
+
+        out: list[dict[str, Any]] = []
+        for target, states in by_target.items():
+            states.sort(key=lambda s: s.from_chapter)
+            open_states = [s for s in states if s.is_open]
+            if not open_states:
+                continue
+            current = open_states[-1]
+            first = states[0]
+            out.append(
+                {
+                    "target": target,
+                    # 人物卡描述的是**现在**这段关系；
+                    # 「从哪一章起」问的是**建立**那一章，两者不是同一个。
+                    "relation": (
+                        current.summary
+                        or current.label
+                        or current.relation_type.value
+                    ),
+                    "chapter": first.from_chapter,
+                    "material_id": first.material_id,
+                    "material_title": titles.get(first.material_id, ""),
+                    "polarity": current.polarity,
+                    "evidence": first.evidence or current.evidence,
+                    "history": [
+                        {
+                            "chapter_no": s.from_chapter,
+                            "change_kind": s.change_kind,
+                            "summary": s.summary,
+                            "quote": (s.evidence[0]["quote"] if s.evidence else ""),
+                        }
+                        for s in states
+                    ],
+                }
+            )
+        return out
+
+    def _relation_view(self, character_id: str) -> list[dict[str, Any]]:
+        """关系状态 → 页面用的扁平清单（按书 + 对方分组）。
+
+        与合并用的 :meth:`_relation_items` 的区别：
+        这里**保留已结束的关系**，因为页面上要能看到「后来怎么变的」；
+        合并只带未结束的关系，因为人物卡描述的是「现在」。
+        """
+        if self.relation_store is None:
+            return []
+        titles = {
+            m.material_id: m.title for m in self.library.list_materials()
+        }
+        if self.relation_service is not None:
+            states = self.relation_service.material_states(character_id)
+        else:
+            states = [
+                s
+                for s in self.relation_store.list_states(character_id)
+                if is_plausible_person_name(s.source_name or "")
+                and is_plausible_person_name(s.target_name)
+            ]
+
+        grouped: dict[tuple[str, str, str], list] = {}
+        for state in states:
+            grouped.setdefault(
+                (state.material_id, state.source_name, state.target_name), []
+            ).append(state)
+
+        out: list[dict[str, Any]] = []
+        for (material_id, source_name, target), states in grouped.items():
+            states.sort(key=lambda s: s.from_chapter)
+            current = states[-1]
+            out.append(
+                {
+                    "source": source_name,
+                    "target": target,
+                    "material_id": material_id,
+                    "material_title": titles.get(material_id, ""),
+                    "relation_type": current.relation_type.value
+                    if hasattr(current.relation_type, "value")
+                    else str(current.relation_type),
+                    "label": current.label,
+                    "polarity": current.polarity,
+                    "change_kind": current.change_kind,
+                    "summary": current.summary,
+                    "from_chapter": states[0].from_chapter,
+                    "until_chapter": current.until_chapter,
+                    "status": "active" if current.is_open else "ended",
+                    "evidence": current.evidence,
+                    "history": [
+                        {
+                            "chapter_no": s.from_chapter,
+                            "change_kind": s.change_kind,
+                            "summary": s.summary,
+                        }
+                        for s in states
+                    ],
+                }
+            )
+        out.sort(
+            key=lambda r: (
+                r["material_title"],
+                r["from_chapter"],
+                r["source"],
+                r["target"],
+            )
+        )
+        return out
 
     # ── 确认保存抽取结果到人物卡 ───────────────
     def save_extracted(
@@ -464,6 +616,8 @@ class CharacterIngestionService:
             "chunk_total": total_chunks,
             "card": card.model_dump(mode="json") if card else None,
             "saved_dimensions": self._saved_dimensions(card),
+            # 逐章解析出来的关系（按书分组），供「从书籍中提取」面板展示。
+            "relation_items": self._relation_view(character_id),
         }
 
     # ── 内部 ───────────────────────────────────
@@ -521,12 +675,11 @@ class CharacterIngestionService:
         )
         # 三观：三个段落，只列有内容的
         add(
-            "worldview",
-            paragraphs(
-                ("世界观", card.worldview.worldview),
-                ("价值观", card.worldview.values),
-                ("人生观", card.worldview.life_philosophy),
-            ),
+            "behavior_habit",
+            [
+                {"name": h, "detail": "", "evidence": []}
+                for h in card.behavior_style.micro_actions
+            ],
         )
         add(
             "thinking_habit",
@@ -541,6 +694,28 @@ class CharacterIngestionService:
                 {"name": h, "detail": "", "evidence": []}
                 for h in card.expression_style.habits
             ],
+        )
+        add(
+            "strength",
+            [
+                {"name": g, "detail": "", "evidence": []}
+                for g in card.intellect.cognitive_strengths
+            ],
+        )
+        add(
+            "weakness",
+            [
+                {"name": g, "detail": "", "evidence": []}
+                for g in card.intellect.cognitive_biases
+            ],
+        )
+        add(
+            "worldview",
+            paragraphs(
+                ("世界观", card.worldview.worldview),
+                ("价值观", card.worldview.values),
+                ("人生观", card.worldview.life_philosophy),
+            ),
         )
         add(
             "case",

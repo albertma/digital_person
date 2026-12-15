@@ -1,4 +1,4 @@
-"""端到端 Demo —— 离线可跑（Mock LLM）。
+"""端到端 Demo —— 使用真实模型与数据库里的人物卡。
 
 演示三条链路：
   1. IS-01 蒸馏流水线：语料 → 人物卡草稿 → 评测 → 发布
@@ -12,8 +12,7 @@ from __future__ import annotations
 
 import asyncio
 
-from digital_person.app.container import build_application
-from digital_person.app.fixtures import ALL_CARDS
+from digital_person.app.real import build_real_application
 from digital_person.contracts.world import Scene, StorySpec
 
 
@@ -23,7 +22,7 @@ def _rule(title: str) -> None:
     print("=" * 72)
 
 
-async def demo_distillation(app) -> None:
+async def demo_distillation(app) -> str:
     _rule("IS-01 蒸馏流水线（语料 → 人物卡 → 评测 → 发布）")
     app.corpus.import_work(
         work="血字的研究",
@@ -48,13 +47,15 @@ async def demo_distillation(app) -> None:
         for note in report.notes:
             print(f"  · 建议：{note}")
     print(f"已发布到人物卡库，当前共 {len(app.cards.list_all())} 张卡")
+    return card.meta.character_id
 
 
-async def demo_chat(app) -> None:
-    _rule("IS-02 单人互动（读者 ↔ 福尔摩斯）")
+async def demo_chat(app, character_id: str) -> None:
+    card = app.cards.require(character_id)
+    _rule(f"IS-02 单人互动（读者 ↔ {card.meta.name}）")
     print("读者：你怎么从雪地上的痕迹看出凶手没有离开车厢？")
     output = await app.interaction.chat(
-        "holmes_canon_v1", "你怎么从雪地上的痕迹看出凶手没有离开车厢？"
+        character_id, "你怎么从雪地上的痕迹看出凶手没有离开车厢？"
     )
     print(f"\n福尔摩斯：{output.dialogue}")
     if output.inner_thought:
@@ -64,17 +65,18 @@ async def demo_chat(app) -> None:
     print(f"（情绪）{output.emotion}")
 
 
-async def demo_story(app) -> None:
-    _rule("IS-03 故事演绎（福尔摩斯 × 波罗 @ 东方快车）")
+async def demo_story(app, character_ids: list[str]) -> None:
+    names = " × ".join(app.cards.require(cid).meta.name for cid in character_ids)
+    _rule(f"IS-03 故事演绎（{names} @ 东方快车）")
     spec = StorySpec(
         title="东方快车谋杀案 · 侦探双璧",
         goal="找出杀害美国富商雷切特的真凶",
-        character_ids=["holmes_canon_v1", "poirot_canon_v1"],
+        character_ids=character_ids,
         opening_scene=Scene(
             place="东方快车 · 餐车",
             time="午夜过后",
             weather="暴雪，列车因积雪停驶",
-            present_characters=["holmes_canon_v1", "poirot_canon_v1"],
+            present_characters=character_ids,
             description="列车停在被暴雪封锁的山道中。雷切特的尸体已从包厢被发现，"
             "而包厢门从内侧反锁，窗外雪地却没有任何脚印。",
         ),
@@ -111,22 +113,19 @@ async def demo_story(app) -> None:
 
 
 async def main() -> None:
-    app = build_application()
+    app, settings = build_real_application()
+    print(f"模型：{settings.model}｜人物卡库：{len(app.cards.list_all())} 张")
 
-    # 预置示例人物卡（模拟已完成的蒸馏结果）
-    for card in ALL_CARDS:
-        app.cards.save(card)
-        app.distillation.build_knowledge_index(card)
-    print(f"已预置 {len(ALL_CARDS)} 张示例人物卡："
-          f"{'、'.join(c.meta.name for c in ALL_CARDS)}")
-
-    await demo_distillation(app)
-    await demo_chat(app)
-    await demo_story(app)
+    published_id = await demo_distillation(app)
+    ids = [c.meta.character_id for c in app.cards.list_all()]
+    if not ids:
+        raise RuntimeError("人物卡库为空，无法继续 Demo")
+    await demo_chat(app, published_id or ids[0])
+    await demo_story(app, ids[:2] if len(ids) >= 2 else [ids[0]])
 
     _rule("完成")
     print("全链路跑通：IS-01 蒸馏 → IS-02 单人互动 → IS-03 故事演绎")
-    print(f"LLM 累计成本估算：${sum(app.gateway.usage.values()):.4f}（Mock 为 0）")
+    print(f"LLM 累计成本估算：${sum(app.gateway.usage.values()):.4f}")
 
 
 def run() -> None:

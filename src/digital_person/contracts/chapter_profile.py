@@ -12,7 +12,7 @@
 - :class:`ChapterProfile` —— 一个**人物 × 章节**的抽取结果。
   「故事脉络」是它的主字段，也是语言习惯 / 行为习惯 / 三观的共同来源。
 - :class:`ChapterObservation` —— 章级的一条观察。
-  六个 kind 共享同一套结构，所以校验、聚合、展示逻辑全部复用。
+  八个 kind 共享同一套结构，所以校验、聚合、展示逻辑全部复用。
 
 详见 `docs/chapter-first-extraction-design.md`。
 """
@@ -23,6 +23,8 @@ from enum import Enum
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+from digital_person.contracts.relation import RelationObservation
 
 # ── 观察项种类（受控枚举） ─────────────────────────
 #
@@ -35,12 +37,15 @@ from pydantic import BaseModel, Field
 class ObservationKind(str, Enum):
     """章级观察的种类。"""
 
+    TRAIT = "trait"
     SPEECH_HABIT = "speech_habit"
     THINKING_PATTERN = "thinking_pattern"
     BEHAVIOR_HABIT = "behavior_habit"
     VALUE = "value"
     WORLDVIEW = "worldview"
     LIFE_PHILOSOPHY = "life_philosophy"
+    STRENGTH = "strength"
+    WEAKNESS = "weakness"
 
 
 #: kind → 人物卡上的事实分类。
@@ -48,29 +53,35 @@ class ObservationKind(str, Enum):
 #: 聚合结果要落进 ``material_facts``（``source_kind='scan'``），
 #: 复用现有通道，下游（人物卡编译 / 合并预览 / 人工确认）零改动。
 KIND_TO_CATEGORY: dict[str, str] = {
+    ObservationKind.TRAIT.value: "trait",
     ObservationKind.SPEECH_HABIT.value: "speech_habit",
     ObservationKind.THINKING_PATTERN.value: "thinking_habit",
-    ObservationKind.BEHAVIOR_HABIT.value: "trait",
+    ObservationKind.BEHAVIOR_HABIT.value: "behavior_habit",
     ObservationKind.VALUE.value: "values",
     ObservationKind.WORLDVIEW.value: "worldview",
     ObservationKind.LIFE_PHILOSOPHY.value: "life_philosophy",
+    ObservationKind.STRENGTH.value: "strength",
+    ObservationKind.WEAKNESS.value: "weakness",
 }
 
-#: 六个 kind 的中文显示名（前端也从后端取，这里是 CLI / 文档用）。
+#: 八个 kind 的中文显示名（前端也从后端取，这里是 CLI / 文档用）。
 KIND_LABELS: dict[str, str] = {
+    ObservationKind.TRAIT.value: "性格",
     ObservationKind.SPEECH_HABIT.value: "语言习惯",
     ObservationKind.THINKING_PATTERN.value: "思考方式",
     ObservationKind.BEHAVIOR_HABIT.value: "行为习惯",
     ObservationKind.VALUE.value: "价值观",
     ObservationKind.WORLDVIEW.value: "世界观",
     ObservationKind.LIFE_PHILOSOPHY.value: "人生观",
+    ObservationKind.STRENGTH.value: "长处",
+    ObservationKind.WEAKNESS.value: "短处",
 }
 
 
 class ChapterObservation(BaseModel):
     """章级的一条观察。
 
-    六个 kind 共享同一套结构 → 校验、聚合、展示逻辑全部复用。
+    八个 kind 共享同一套结构 → 校验、聚合、展示逻辑全部复用。
     """
 
     kind: ObservationKind
@@ -105,6 +116,10 @@ class ChapterProfile(BaseModel):
     turning_point: str = Field(default="", description="这一章的转折 / 落点")
     scenes: list[str] = Field(default_factory=list, description="来源场景 id")
     observations: list[ChapterObservation] = Field(default_factory=list)
+    relations: list[RelationObservation] = Field(
+        default_factory=list,
+        description="这一章里他与别人的关系变化（人物关系图谱的输入）",
+    )
     coverage: dict[str, int] = Field(
         default_factory=dict, description="各 kind 抽到几条（自检用）"
     )

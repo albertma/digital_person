@@ -146,10 +146,13 @@ DIMENSION_NAMES: dict[str, str] = {
     "values": "价值观",
     "worldview": "世界观",
     "life_philosophy": "人生观",
+    "behavior_habit": "行为习惯",
     "thinking_habit": "思考习惯",
     "speech_habit": "表达习惯",
     "case": "经验",
     "experience": "经历",
+    "strength": "长处",
+    "weakness": "短处",
 }
 
 

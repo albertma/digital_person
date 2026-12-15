@@ -1,7 +1,7 @@
-# 数据模型：九张表怎么串起来
+# 数据模型：十四张表怎么串起来
 
-> 本文档讲清楚**资料库、人物库、人物卡与深度扫描的持久化结构**：
-> 九张表各自负责什么、在哪一层被读写、三条典型业务流怎么把它们串起来，
+> 本文档讲清楚**资料库、人物库、人物卡、深度扫描与人物关系图谱的持久化结构**：
+> 十四张表各自负责什么、在哪一层被读写、几条典型业务流怎么把它们串起来，
 > 以及那些「看起来是 bug 其实是设计」的地方。
 
 配套文档：
@@ -9,6 +9,7 @@
 - 《[Web 客户端](./web-ui.md)》—— 页面怎么用这些数据
 - 《[深度扫描设计](./character-scan-design.md)》—— FS-16 / BU-16 / IS-13 的算法
 - 《[长篇抽取方法](./long-novel-extraction.md)》—— 为什么旧方法不行
+- 《[人物关系图谱](./character-relationship-graph.md)》—— 关系的时间线（设计，表尚未落地）
 - 《[重新生成里程碑](./rebuild-milestones.md)》—— 这些表是哪个里程碑落地的
 
 ---
@@ -19,6 +20,11 @@
 中间挂两张附属表（关联、分块、事实），五张表由**一个业务模块**登记；
 `character_cards` 单独由**人物卡模块**登记，存的是**已发布的人物卡**——
 它是运行时的唯一真相源。
+
+**章节优先抽取**另立两张表（`character_chapter_profiles` / `chapter_observations`），
+由 **FS-17 章级档案存储**登记；**人物关系图谱**又立两张
+（`chapter_relations` / `character_relations`），由 **FS-18 关系存储**登记。
+四张表与扫描表同族：各自的生命周期、查询维度不同，但**共用同一个数据库连接**。
 
 **深度扫描**另立四张表（`material_scenes` / `character_scenes` / `character_events` / `chapter_digests`），
 由 **FS-16 扫描存储**登记。它与 FS-14 的生命周期、查询维度都不同，
@@ -55,6 +61,22 @@
                         │
                         ▼
                   material_facts (source_kind='scan'，归纳结果)
+
+        ── 章节优先抽取（FS-17 / FS-18）──
+
+                  materials
+                        │ 1:N
+                        ▼
+             character_chapter_profiles  (人物 × 章节：故事线 / 转折)
+                        │ 1:N
+                        ▼
+             chapter_observations        (观察项：语言 / 思考 / 行为 / 三观 / 长短处)
+                        │
+                        ▼
+             chapter_relations           (章级关系观察：和谁、怎么变)
+                        │  规则聚合
+                        ▼
+             character_relations         (关系状态区间：from_chapter … until_chapter)
 ```
 
 > 表名是 `material_characters` / `material_facts`——
@@ -62,7 +84,7 @@
 
 ---
 
-## 2. 九张表的职责
+## 2. 十四张表的职责
 
 | 表 | 常量 | 职责 | 关键列 |
 |---|---|---|---|
@@ -76,6 +98,10 @@
 | 人物×场景 | `character_scenes` | 某人在某场景的出场与置信度 | (`character_id`, `scene_id`) / `role` / `confidence` / `mentions` |
 | 章级摘要 | `chapter_digests` | 这一章他的故事 / 对话 / 行动 / 落点 | `digest_id` / `character_id` / `material_id` / `chapter_no` / `story` / `dialogue` / `actions` / `outcome` |
 | 事件 | `character_events` | 事件账本：客观发生了什么 | `event_id` / `character_id` / `material_id` / `scene_id` / `chapter_no` / `seq` / `actor` / `kind` / `summary` / `quote` / `outcome` / `value_marker` / `speech_features` / `attribution` |
+| 章级档案 | `character_chapter_profiles` | 一个人物在某一章的画像 | `profile_id` / `character_id` / `material_id` / `chapter_no` / `story_line` / `turning_point` / `scenes` / `coverage` / `cache_key` |
+| 观察项 | `chapter_observations` | 章级的一条观察（聚合输入） | `observation_id` / `profile_id` / `character_id` / `material_id` / `chapter_no` / `kind` / `title` / `detail` / `quote` / `strength` |
+| 章级关系 | `chapter_relations` | 这一章谁和谁的关系发生了什么 | `relation_id` / `character_id` / `material_id` / `chapter_no` / `source_name` / `target_name` / `relation_type` / `change_kind` / `basis` / `quote` |
+| 关系状态 | `character_relations` | 关系的时间区间（图快照的读取来源） | `state_id` / `character_id` / `material_id` / `source_name` / `target_name` / `relation_type` / `from_chapter` / `until_chapter` / `evidence` |
 
 ### 2.1 `characters` —— 草稿区，不是真相源
 
@@ -160,6 +186,19 @@
 它们**不是维度**：不进 `SAVED_DIMENSION_GROUPS`，不归任何维度大类。
 总纲是横跨所有维度的整体判断，人工确认后写入 `card.profile`。
 
+章节优先链路另外落三个**人物维度**类别（都是条目型，标题即条目名）：
+
+| `category` | 人物卡字段 |
+|---|---|
+| `behavior_habit` | `behavior_style.micro_actions`（行为习惯） |
+| `strength` | `intellect.cognitive_strengths`（长处） |
+| `weakness` | `intellect.cognitive_biases`（短处） |
+
+行为习惯由每章的 `behavior_habit` 观察聚合而来——它和 `trait`（性格）
+是**两个维度**：性格是「冷静克制」这样的特质，行为习惯是
+「先看现场再问话」这样的可观察动作。
+三者都在合并预览里有独立对比栏。
+
 **这张表是草稿区。** 它存的是「抽取出来的东西」，
 还没进人物卡——所以页面上它显示为**可编辑的草稿**，
 而 `character_cards` 里的是**已保存**的内容。两块在 UI 上严格分开。
@@ -189,9 +228,11 @@
 
 **写入规则（人工确认保存时）**：
 
-- **条目型**（性格 / 思考习惯 / 表达习惯 / 经验 / 经历）：
+- **条目型**（性格 / 行为习惯 / 思考习惯 / 表达习惯 / 经验 / 经历 / 长处 / 短处）：
   按条目名 upsert——同名条目用新内容替换（含新的原文依据），
   不同名的追加到末尾；原有其他条目一条不动。
+  行为习惯写到 `behavior_style.micro_actions`；长短处按名字去重
+  （「善于观察」与「善于观察：说明」算同一条）。
 - **段落型**（三观里的世界观 / 价值观 / 人生观）：
   整段替换——这三项在卡上本来就是一段话。没确认的那一项保留原值。
 - **人物总纲**（`card.profile`）：
@@ -212,6 +253,7 @@
 | `throughlines[].title` | 主线名，如「只认事实，不认印象」 |
 | `throughlines[].chain` | 因果链：`A → 所以 B → 因此 C` |
 | `throughlines[].dimensions` | 这条主线来自哪些维度 |
+| `throughlines[].chapters` | 这条主线依据的章节号（按书中顺序） |
 | `throughlines[].evidence` | 原文依据（来自被引用的维度条目） |
 
 > `card.profile` 与 `core_traits.summary` **不重复**：
@@ -523,6 +565,59 @@ FS-16 的扫描表是**面向叙事**的（章节 / 场景 / 序号，归纳的�
 扫描事实最终要写进 `material_facts`，
 而 `material_facts` 又属于 FS-14。
 跨模块写入只有共用连接才能落在同一个事务里。
+
+---
+
+## 5.6 章级档案与关系图谱（FS-17 / FS-18）
+
+这两组表是「章节优先抽取」的产物，与 FS-16 的扫描表同族：
+**共用同一个连接与事务边界**，但查询维度完全不同。
+
+### `character_chapter_profiles` / `chapter_observations`（FS-17）
+
+一行档案 = 一个人物 × 一章；观察项在第二张表，因为跨章聚合要直接
+`GROUP BY kind, 归一化标题`——塞进 JSON 列就得拉进 Python 再分组。
+
+| 表 | 职责 | 清除语义 |
+|---|---|---|
+| `character_chapter_profiles` | 这一章的故事线 / 转折 / 来源场景 / 缓存键 | `DELETE .../scan` 按人物或资料整批删 |
+| `chapter_observations` | 这一章抽到的观察项（语言 / 思考 / 行为 / 三观 / 长处 / 短处） | 随档案一起删 |
+
+**整章替换**：重扫一章时先删该章的观察项再写。一次抽取是「这一章的完整画像」，
+增量更新会让上一轮的条目残留，用户看到的是「抽了两次的混合物」。
+
+### `chapter_relations` / `character_relations`（FS-18）
+
+关系图谱是**两级结构**，理由和「观察项 → 事实」一样：
+原始观察是输入（可整章重跑替换），状态区间是派生物（可随时重建）。
+
+| 表 | 职责 | 关键列 |
+|---|---|---|
+| `chapter_relations` | 一章 × 一对人 × 一次变化 | `relation_id` / `chapter_no` / `source_name` / `target_name` / `change_kind` / `basis` / `quote` |
+| `character_relations` | 关系状态区间 | `state_id` / `source_name` / `target_name` / `from_chapter` / `until_chapter` / `evidence` |
+
+**时间语义**只有一条：
+
+```sql
+-- 第 N 章时，这条关系处于什么状态
+WHERE from_chapter <= N AND (until_chapter IS NULL OR until_chapter >= N)
+```
+
+- `until_chapter IS NULL` = 到书末仍未结束（**不用 -1 之类哨兵值**）；
+- 状态区间**不重叠**：聚合时第 9 章发生裂痕，上一段就结束在第 8 章；
+- **不同书不共享时间轴**：`material_id` 是边身份的一部分，永不跨书合并。
+
+`change_kind` 里只有 `formed / strengthened / strained / broken / restored`
+会开新状态；`sustained` 只延展有效期、追加证据——
+否则一次寒暄就算一次「关系变化」。
+
+### 清除与重建
+
+| 动作 | 影响 |
+|---|---|
+| `DELETE .../scan` | 章级档案、观察项、关系观察与关系状态一起清 |
+| `POST .../relations/rebuild` | 只按章级关系观察重算状态，**不调模型、不重扫** |
+| 重扫一章 | 该章的 `chapter_relations` 整章替换（`relation_id` 稳定，幂等） |
 
 ---
 

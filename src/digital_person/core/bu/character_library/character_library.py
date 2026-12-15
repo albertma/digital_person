@@ -64,6 +64,7 @@ from digital_person.contracts.character import (
     ExpressionStyle,
     Intellect,
     Knowledge,
+    RelationChange,
     Relationship,
     StorySynopsis,
     Throughline,
@@ -306,6 +307,9 @@ class _MergedCard(BaseModel):
 
     traits: list[_MergedEntry] = Field(default_factory=list, description="性格")
     trait_summary: str = Field(default="", description="性格摘要")
+    behavior_habits: list[_MergedEntry] = Field(
+        default_factory=list, description="行为习惯"
+    )
     thinking_habits: list[_MergedEntry] = Field(default_factory=list, description="思维习惯")
     reasoning_style: str = Field(default="", description="推理方式")
     expression_habits: list[_MergedEntry] = Field(
@@ -326,6 +330,11 @@ class _MergedCard(BaseModel):
     overview: str = Field(default="", description="人物总纲（合并后的一段话）")
     throughlines: list[_MergedEntry] = Field(
         default_factory=list, description="行事主线（因果链）"
+    )
+    strengths: list[str] = Field(default_factory=list, description="长处")
+    weaknesses: list[str] = Field(default_factory=list, description="短处")
+    relations: list[_MergedEntry] = Field(
+        default_factory=list, description="关系（和谁：什么关系）"
     )
 
 
@@ -910,6 +919,7 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
         self,
         card: CharacterCard,
         facts: list[ExtractedFact],
+        relations: list[dict[str, Any]] | None = None,
     ) -> tuple[CharacterCard, list[DimensionDiff]]:
         """用大模型把抽取结果**合并进**已发布的人物卡，再**重新归纳一遍**。
 
@@ -931,10 +941,10 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
         返回 ``(合并后的卡, 各维度修改前后对比)``。
         合并后的卡**不落库**——预览确认后才写。
         """
-        if not facts:
+        if not facts and not relations:
             raise ValueError("还没有抽取结果，无可合并")
 
-        prompt = self._merge_prompt(card, facts)
+        prompt = self._merge_prompt(card, facts, relations)
         raw = await self.structured.generate(
             _MergedCard,
             prompt=prompt,
@@ -952,7 +962,7 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
             temperature=0.2,
             strict=False,
         )
-        merged, _ = self._apply_merge(card, facts, raw)
+        merged, _ = self._apply_merge(card, facts, raw, relations)
 
         # 第二步：对合并后的整张卡重新总结 + 提取一次
         refined = await self.structured.generate(
@@ -975,7 +985,7 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
             temperature=0.2,
             strict=False,
         )
-        final, _ = self._apply_merge(merged, facts, refined)
+        final, _ = self._apply_merge(merged, facts, refined, relations)
         return final, _diff_by_dimension(card, final)
 
     def _synthesize_prompt(
@@ -1027,13 +1037,31 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
             "5. 三观（worldview / values / life_philosophy）与人物总纲（overview）"
             "要融会贯通地重写，不是把新旧表述拼在一起；"
             "行事主线（throughlines）3~5 条，detail 写因果链。\n"
-            "6. 没有依据的条目不要新增；每个维度都要输出完整内容。"
+            "6. 长处 / 短处（strengths / weaknesses）各输出一串简短条目，"
+            "没有依据的不要新增；每个维度都要输出完整内容。"
         )
 
-    def _merge_prompt(self, card: CharacterCard, facts: list[ExtractedFact]) -> str:
-        """把「现有内容 + 抽取结果」拼成合并提示。"""
+    def _merge_prompt(
+        self,
+        card: CharacterCard,
+        facts: list[ExtractedFact],
+        relations: list[dict[str, Any]] | None = None,
+    ) -> str:
+        """把「现有内容 + 抽取结果」拼成合并提示。
+
+        ``relations`` 是关系图谱产出的稳定关系（已格式化成
+        「对方：关系（第 N 章起，来自《书名》）」）——
+        关系不是 ``material_facts`` 里的类别，所以单独传进来。
+        """
         existing = _card_by_dimension(card)
         pending = _facts_by_dimension(facts)
+        if relations:
+            pending["relation"] = [
+                f"{r.get('target', '')}：{r.get('relation', '')}"
+                f"（第 {r.get('chapter', 0)} 章起）"
+                for r in relations
+                if r.get("target")
+            ]
 
         blocks: list[str] = []
         for key, label, _group, hint, out_field in MERGE_DIMENSIONS:
@@ -1061,11 +1089,16 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
             "要把原有表述和新内容融成一段通顺的话，不要简单拼接。\n"
             "7. 摘要类字段（trait_summary / reasoning_style / sentence_style / "
             "vocabulary / tone）也要输出合并后的整段文字。\n"
-            "8. 条目型字段（traits / thinking_habits / expression_habits / "
-            "timeline / known_cases）输出「name + detail」的条目；"
+            "8. 条目型字段（traits / behavior_habits / thinking_habits / "
+            "expression_habits / timeline / known_cases）输出「name + detail」的条目；"
             "catchphrases 直接输出一串固定说法；"
             "address_habits 输出对象到称呼的映射（键=对象，值=称呼）。\n"
-            "9. 「人物总纲」输出合并后的整段文字（`overview`）："
+            "9. 长处 / 短处（strengths / weaknesses）各输出一串简短的优点 / "
+            "缺点名，不要写成长段落，也不要凭空添加没有依据的条目。\n"
+            "9b. 关系（relations）输出「name + detail」的条目："
+            "name 是对方的名字，detail 是「什么关系、从哪一章起」；"
+            "只写稳定的关系，一次性的互动不要写。\n"
+            "10. 「人物总纲」输出合并后的整段文字（`overview`）："
             "把现有总纲和新总纲**融成一段**，不要简单拼接，也不要丢掉原有判断；"
             "「行事主线」输出「name + detail」的条目（`throughlines`），"
             "detail 是因果链（A → 所以 B → 因此 C）。"
@@ -1076,6 +1109,7 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
         card: CharacterCard,
         facts: list[ExtractedFact],
         raw: _MergedCard,
+        relations: list[dict[str, Any]] | None = None,
     ) -> tuple[CharacterCard, list[DimensionDiff]]:
         """把模型返回的合并结果写回卡片，并算出各维度的前后对比。"""
         merged = card.model_copy(deep=True)
@@ -1122,6 +1156,15 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
             }
         )
 
+        # ── 行为习惯 ──
+        merged.behavior_style = merged.behavior_style.model_copy(
+            update={
+                "micro_actions": _merged_texts(
+                    raw.behavior_habits, card.behavior_style.micro_actions
+                ),
+            }
+        )
+
         # ── 思维习惯 ──
         merged.intellect = merged.intellect.model_copy(
             update={
@@ -1131,6 +1174,16 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
                 "reasoning_style": (
                     _clean_detail(raw.reasoning_style)
                     or _clean_detail(merged.intellect.reasoning_style)
+                ),
+                "cognitive_strengths": _dedupe_names(
+                    _merged_names(
+                        raw.strengths, card.intellect.cognitive_strengths
+                    )
+                ),
+                "cognitive_biases": _dedupe_names(
+                    _merged_names(
+                        raw.weaknesses, card.intellect.cognitive_biases
+                    )
                 ),
             }
         )
@@ -1213,6 +1266,80 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
                 ),
             }
         )
+
+        # ── 关系 ──
+        #
+        # 关系是**按对方名字 upsert**：同名关系更新措辞，
+        # 但 material_id / since_chapter / history 这些图谱元信息必须保住——
+        # 它们不是模型该重写的东西。
+        if raw.relations:
+            existing_relations = {r.target: r for r in card.relationships}
+            merged_relations: list[Relationship] = []
+            for item in raw.relations:
+                target = _strip_origin_marker(item.name).strip()
+                if not target:
+                    continue
+                detail = _strip_chapter_annotation(
+                    _clean_detail(item.detail).strip()
+                )
+                old = existing_relations.get(target)
+                if old is not None:
+                    merged_relations.append(
+                        old.model_copy(
+                            update={"relation": detail or old.relation}
+                        )
+                    )
+                    continue
+                merged_relations.append(
+                    Relationship(
+                        target=target,
+                        relation=detail or "相识",
+                        status="active",
+                    )
+                )
+            # 关系图谱带来的结构化信息（哪本书 / 第几章 / 原文依据）
+            # 由**代码**回填，不让模型重写——它只负责措辞。
+            meta_by_target = {
+                _strip_origin_marker(str(r.get("target") or "")): r
+                for r in (relations or [])
+                if r.get("target")
+            }
+            for rel in merged_relations:
+                meta = meta_by_target.get(rel.target)
+                if not meta:
+                    continue
+                rel.material_id = meta.get("material_id") or rel.material_id
+                rel.since_chapter = meta.get("chapter") or rel.since_chapter
+                rel.polarity = meta.get("polarity") or rel.polarity
+                if not rel.evidence:
+                    rel.evidence = [
+                        Evidence(
+                            quote=e.get("quote", ""),
+                            source=e.get("source", ""),
+                            signal="narrator",
+                            strength="canon",
+                        )
+                        for e in (meta.get("evidence") or [])
+                        if e.get("quote")
+                    ]
+                if meta.get("history"):
+                    rel.history = [
+                        RelationChange(
+                            chapter_no=int(h.get("chapter_no") or 0),
+                            change_kind=str(h.get("change_kind") or "formed"),
+                            summary=str(h.get("summary") or ""),
+                            quote=str(h.get("quote") or ""),
+                        )
+                        for h in meta["history"]
+                    ]
+            # **并入**而不是覆盖：模型只返回了这本书的关系时，
+            # 卡上其它书 / 早先合并进来的关系必须原样留着。
+            # （合并的语义是「把新解析并进当前关系」，不是「用新解析替换」）
+            returned = {r.target for r in merged_relations}
+            for rel in card.relationships:
+                if rel.target not in returned:
+                    merged_relations.append(rel)
+            merged.relationships = merged_relations or list(card.relationships)
 
         # ── 人物总纲 ──
         #
@@ -1337,6 +1464,16 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
             setattr(card.worldview, field, text)
             card.worldview.evidence.extend(_evidence_of_many(group))
 
+        # ── 行为习惯 → behavior_style.micro_actions ─
+        behavior = by_cat.get("behavior_habit", [])
+        for item in behavior:
+            text = _text_of(item)
+            if not text:
+                continue
+            if text in card.behavior_style.micro_actions:
+                card.behavior_style.micro_actions.remove(text)
+            card.behavior_style.micro_actions.append(text)
+
         # ── 思考习惯 → intellect.thinking_habits ───
         think = by_cat.get("thinking_habit", [])
         for item in think:
@@ -1406,6 +1543,19 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
                     TimelineEvent(time="", event=text, evidence=ev)
                 )
 
+        # ── 长处 / 短处 → intellect.cognitive_* ────
+        for cat, field in (
+            ("strength", "cognitive_strengths"),
+            ("weakness", "cognitive_biases"),
+        ):
+            bucket = getattr(card.intellect, field)
+            for item in by_cat.get(cat, []):
+                text = _text_of(item)
+                if not text:
+                    continue
+                bucket.append(text)
+            setattr(card.intellect, field, _dedupe_names(bucket))
+
         # ── 故事梗概 → card.story_synopses ─────────
         for item in by_cat.get(STORY_SYNOPSIS_CATEGORY, []):
             title = item["title"].strip()
@@ -1445,7 +1595,7 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
             # 主线的 detail 里可能带了「（来自 思考习惯、价值观）」「（第 5、8 章）」，
             # 那是写给人看的来源标注：把它们**拆出来**，
             # 再从因果链里去掉——链本身不该带括号注释。
-            chain, dims = _strip_chain_annotations(chain)
+            chain, dims, chapters = _strip_chain_annotations(chain)
             if not chain:
                 continue
             existing = next(
@@ -1455,6 +1605,8 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
                 existing.chain = chain
                 if dims:
                     existing.dimensions = dims
+                if chapters:
+                    existing.chapters = chapters
                 ev = _evidence_of(item)
                 if ev:
                     existing.evidence = ev
@@ -1464,6 +1616,7 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
                         title=title,
                         chain=chain,
                         dimensions=dims,
+                        chapters=chapters,
                         evidence=_evidence_of(item),
                     )
                 )
@@ -1500,7 +1653,10 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
         know_facts = [f for f in facts if f.category == "knowledge"]
         exp_facts = [f for f in facts if f.category == "experience"]
         speech_facts = [f for f in facts if f.category == "speech_habit"]
+        behavior_facts = [f for f in facts if f.category == "behavior_habit"]
         think_facts = [f for f in facts if f.category == "thinking_habit"]
+        strength_facts = [f for f in facts if f.category == "strength"]
+        weakness_facts = [f for f in facts if f.category == "weakness"]
         value_facts = [f for f in facts if f.category == "values"]
         world_facts = [f for f in facts if f.category == "worldview"]
         life_facts = [f for f in facts if f.category == "life_philosophy"]
@@ -1585,8 +1741,9 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
             ),
             intellect=Intellect(
                 reasoning_style=think_summary or "（待补充）",
-                cognitive_strengths=[f.title for f in know_facts],
-                cognitive_biases=[],
+                cognitive_strengths=[f.title for f in strength_facts]
+                or [f.title for f in know_facts],
+                cognitive_biases=[f.title for f in weakness_facts],
                 thinking_habits=think_habits,
             ),
             knowledge=Knowledge(domains=domains, notable_ignorance=[]),
@@ -1612,7 +1769,9 @@ class CharacterLibraryService(CharacterLibraryServiceBase):
                 tone=speech_summary,
                 habits=speech_habits,
             ),
-            behavior_style=BehaviorStyle(),
+            behavior_style=BehaviorStyle(
+                micro_actions=[_habit_text(f) for f in behavior_facts]
+            ),
             relationships=[],
             motivations=[],
             speech_examples=[],
@@ -1703,6 +1862,13 @@ MERGE_DIMENSIONS: tuple[tuple[str, str, str, str, str], ...] = (
     ("trait", "性格", "性格", "性情、气质、脾气、癖好、待人态度", "traits"),
     ("trait_summary", "性格摘要", "性格", "一到两句概括性格", "trait_summary"),
     (
+        "behavior_habit",
+        "行为习惯",
+        "行为习惯",
+        "反复出现的动作、待人方式、压力下的反应",
+        "behavior_habits",
+    ),
+    (
         "thinking_habit",
         "思考习惯",
         "思考习惯",
@@ -1736,6 +1902,20 @@ MERGE_DIMENSIONS: tuple[tuple[str, str, str, str, str], ...] = (
         "处理过的具体事务、办成或办砸的事、能拿出来说的本事",
         "known_cases",
     ),
+    (
+        "strength",
+        "长处",
+        "长处",
+        "确实具备、在故事里用出来过的本事与优点",
+        "strengths",
+    ),
+    (
+        "weakness",
+        "短处",
+        "短处",
+        "确实存在的局限、弱点、盲区、会造成后果的倾向",
+        "weaknesses",
+    ),
     ("worldview", "世界观", "三观", "怎么看这个世界、怎么看天地人伦道理", "worldview"),
     (
         "values",
@@ -1750,6 +1930,13 @@ MERGE_DIMENSIONS: tuple[tuple[str, str, str, str, str], ...] = (
         "三观",
         "怎么看待生死与命运、打算怎么过一生",
         "life_philosophy",
+    ),
+    (
+        "relation",
+        "关系",
+        "关系",
+        "稳定的人物关系：和谁、什么关系、从哪一章起、怎么变成现在这样",
+        "relations",
     ),
     (
         "profile_overview",
@@ -1770,6 +1957,7 @@ MERGE_DIMENSIONS: tuple[tuple[str, str, str, str, str], ...] = (
 # 大类 → 该类包含的维度 key（决定页面上「修改前 / 修改后」怎么分组展示）
 MERGE_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("性格", ("trait", "trait_summary")),
+    ("行为习惯", ("behavior_habit",)),
     ("思考习惯", ("thinking_habit", "reasoning_style")),
     (
         "表达习惯",
@@ -1784,6 +1972,9 @@ MERGE_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     ("经历", ("experience",)),
     ("经验", ("case",)),
+    ("长处", ("strength",)),
+    ("短处", ("weakness",)),
+    ("关系", ("relation",)),
     ("三观", ("worldview", "values", "life_philosophy")),
     ("总纲", ("profile_overview", "profile_throughline")),
 )
@@ -1791,10 +1982,13 @@ MERGE_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 # 抽取事实的类别 → 合并维度 key
 _FACT_TO_DIM: dict[str, str] = {
     "trait": "trait",
+    "behavior_habit": "behavior_habit",
     "thinking_habit": "thinking_habit",
     "speech_habit": "speech_habit",
     "experience": "experience",
     "case": "case",
+    "strength": "strength",
+    "weakness": "weakness",
     "worldview": "worldview",
     "values": "values",
     "life_philosophy": "life_philosophy",
@@ -1867,21 +2061,26 @@ def _collapse_viewpoint(text: str | None, label: str) -> str:
     return "；".join(parts) + tail
 
 
-def _strip_chain_annotations(chain: str) -> tuple[str, list[str]]:
-    """从因果链里拆出「（来自 …）」的维度标注，并把括号注释去掉。
+def _strip_chain_annotations(chain: str) -> tuple[str, list[str], list[int]]:
+    """从因果链里拆出「（来自 …）」与「（第 … 章）」标注。
 
-    返回 ``(干净的因果链, 维度列表)``。括号注释是写给人看的来源标注，
-    链本身不该带着它们。
+    返回 ``(干净的因果链, 维度列表, 章号列表)``。
+    括号注释是写给人看的来源标注，链本身不该带着它们。
     """
     dims: list[str] = []
+    chapters: list[int] = []
     m = re.search(r"（来自([^）]*)）", chain)
     if m:
         dims = [d.strip() for d in m.group(1).split("、") if d.strip()]
         chain = (chain[: m.start()] + chain[m.end() :]).strip()
+    m = re.search(r"（第([^）]*?)章）", chain)
+    if m:
+        chapters = [int(x) for x in re.findall(r"\d+", m.group(1))]
+        chain = (chain[: m.start()] + chain[m.end() :]).strip()
     chain = re.sub(r"（来自[^）]*）", "", chain).strip()
     chain = re.sub(r"（第[^）]*章）", "", chain).strip()
     chain = _RECURENCE_RE.sub("", chain).strip()
-    return chain, dims
+    return chain, dims, chapters
 
 
 def _merge_throughlines(
@@ -1909,7 +2108,9 @@ def _merge_throughlines(
     seen: dict[str, Throughline] = {}
     for item in items:
         title = (item.name or "").strip()
-        chain, dims = _strip_chain_annotations((item.detail or "").strip())
+        chain, dims, chapters = _strip_chain_annotations(
+            (item.detail or "").strip()
+        )
         if not title or not chain:
             continue
         line = seen.get(title)
@@ -1919,11 +2120,14 @@ def _merge_throughlines(
             line = by_title.get(title) or Throughline(
                 title=title,
                 dimensions=dims,
+                chapters=chapters,
                 evidence=_fact_evidence(fact_by_title.get(title)),
             )
             seen[title] = line
             out.append(line)
         line.chain = chain
+        if chapters:
+            line.chapters = chapters
     return out
 
 
@@ -1939,6 +2143,7 @@ def _card_by_dimension(card: CharacterCard) -> dict[str, list[str]]:
             for t in card.core_traits.traits
         ],
         "trait_summary": _labelled("性格摘要", card.core_traits.summary),
+        "behavior_habit": list(card.behavior_style.micro_actions),
         "thinking_habit": list(card.intellect.thinking_habits),
         "reasoning_style": _labelled("推理方式", card.intellect.reasoning_style),
         "speech_habit": list(card.expression_style.habits),
@@ -1958,6 +2163,15 @@ def _card_by_dimension(card: CharacterCard) -> dict[str, list[str]]:
         "case": [
             f"{c.title}：{c.detail}" if c.detail else c.title
             for c in card.experience.known_cases
+        ],
+        "strength": list(card.intellect.cognitive_strengths),
+        "weakness": list(card.intellect.cognitive_biases),
+        "relation": [
+            (
+                f"{r.target}：{r.relation}"
+                + (f"（第 {r.since_chapter} 章起）" if r.since_chapter else "")
+            )
+            for r in card.relationships
         ],
         "worldview": _labelled("世界观", card.worldview.worldview),
         "values": _labelled("价值观", card.worldview.values),
@@ -2006,6 +2220,14 @@ def _fact_evidence(fact: ExtractedFact | None) -> list[Evidence]:
         )
         for e in fact.evidence
     ]
+
+
+_CHAPTER_MARK_RE = re.compile(r"（第\s*\d+\s*章起）")
+
+
+def _strip_chapter_annotation(text: str) -> str:
+    """去掉「（第 N 章起）」——章节是结构字段，不该写进关系描述。"""
+    return _CHAPTER_MARK_RE.sub("", text or "").strip()
 
 
 def _strip_origin_marker(name: str) -> str:
@@ -2138,6 +2360,33 @@ def _collapse_templated_cases(cases: list[CaseStudy]) -> list[CaseStudy]:
         )
     # 元信息里的书已经被归并条目收下 → 不再单独占一行
     out.extend(case for book, case in meta if book not in consumed)
+    return out
+
+
+def _name_key(text: str) -> str:
+    """条目的「名字」部分：长短处可能带「：说明」，比较时只看冒号前。"""
+    return (text or "").split("：", 1)[0].strip()
+
+
+def _dedupe_names(items: list[str] | None) -> list[str]:
+    """按名字去重；同名保留信息最全的那条。
+
+    合并时「善于观察」与「善于观察：说明」会同时出现——
+    它们是同一条长处，只是来源不同（卡上原有 / 本次抽取）。
+    """
+    out: list[str] = []
+    index: dict[str, int] = {}
+    for raw in items or []:
+        text = (raw or "").strip()
+        if not text:
+            continue
+        key = _name_key(text)
+        if key in index:
+            if len(text) > len(out[index[key]]):
+                out[index[key]] = text
+            continue
+        index[key] = len(out)
+        out.append(text)
     return out
 
 

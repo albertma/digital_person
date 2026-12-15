@@ -36,7 +36,11 @@ from digital_person.contracts.chapter_profile import (
     ChapterProfile,
     ProfileCoverage,
 )
-from digital_person.contracts.library import ExtractedFact, Material
+from digital_person.contracts.library import (
+    STORY_SYNOPSIS_CATEGORY,
+    ExtractedFact,
+    Material,
+)
 from digital_person.contracts.scan import Scene, SpeakerLine
 from digital_person.core.bu.character_scan.presence_index import (
     build_aliases,
@@ -48,7 +52,9 @@ from digital_person.core.bu.character_scan.profile_facts import (
     build_profile_facts,
 )
 from digital_person.core.bu.chapter_profile.chapter_overview import (
+    BookSynopsisBuilder,
     ChapterOverviewBuilder,
+    CharacterStorylineBuilder,
 )
 from digital_person.core.bu.chapter_profile.chapter_profiler import (
     ChapterProfiler,
@@ -97,6 +103,7 @@ class ChapterProfileJob:
         self.total_chapters = 0
         self.done_chapters = 0
         self.cached_chapters = 0
+        self.failed_chapters = 0
         #: Stage Ⅳ 章节总纲的状态（done/partial/skipped/failed）。
         self.profile_status = ""
         #: 总纲阶段的问题（失败/跳过原因）。
@@ -114,6 +121,7 @@ class ChapterProfileJob:
             "total_chapters": self.total_chapters,
             "done_chapters": self.done_chapters,
             "cached_chapters": self.cached_chapters,
+            "failed_chapters": self.failed_chapters,
             "profile_status": self.profile_status,
             "error": self.error,
             "coverage": (
@@ -136,17 +144,30 @@ class ChapterProfileService:
         material_store: Any,
         structured: Any,
         concurrency: int = DEFAULT_CONCURRENCY,
+        relation_store: Any | None = None,
+        relation_service: Any | None = None,
+        kind_retry_limit: int = 2,
     ) -> None:
         self.store = chapter_profile_store
         self.scan_store = scan_store
         self.material_store = material_store
         self.structured = structured
         self.concurrency = max(1, int(concurrency))
-        self.profiler = ChapterProfiler(structured)
+        #: 关系图谱：原始观察落 FS-18，状态聚合由 IS-15 负责。
+        self.relation_store = relation_store
+        self.relation_service = relation_service
+        self.profiler = ChapterProfiler(
+            structured, kind_retry_limit=kind_retry_limit
+        )
         self.aggregator = ProfileAggregator(chapter_profile_store)
         self.canonicalizer = TitleCanonicalizer(structured)
         #: Stage Ⅳ：章节总纲——把分章内容汇总起来再总结一次。
         self.overview_builder = ChapterOverviewBuilder(structured)
+        #: Stage Ⅳ-b：按章节顺序汇总全书梗概（落 story_synopsis）。
+        self.synopsis_builder = BookSynopsisBuilder(structured)
+        #: 人物故事线：按章节顺序写这个人物的行动 / 遭遇 / 决定。
+        self.storyline_builder = CharacterStorylineBuilder(structured)
+        self._synopsis_cache: dict[tuple[str, str, str], dict[str, Any] | None] = {}
         #: 总纲的进程内缓存：``(character, material, content_hash)``。
         #:
         #: 总纲是**全书级**的一次模型调用——不缓存的话，
@@ -353,9 +374,57 @@ class ChapterProfileService:
         self.profiler.errors = []
         semaphore = asyncio.Semaphore(self.concurrency)
         cached = 0
+        finished = 0
+        chapters = sorted(by_chapter)
+        # 逐章增量落事实：并发抽章时串行化聚合写库，避免互相覆盖。
+        agg_lock = asyncio.Lock()
+
+        async def _incremental_aggregate() -> None:
+            async with agg_lock:
+                aggregated = self.aggregator.aggregate(
+                    character_id, material.material_id
+                )
+                self._write_facts(character_id, material.material_id, aggregated)
+                if self.relation_service is not None:
+                    self.relation_service.rebuild(
+                        character_id, material.material_id
+                    )
+                emit(
+                    {
+                        "event": "scan.aggregated",
+                        "job_id": job.job_id,
+                        "material_id": material.material_id,
+                        "incremental": True,
+                        "dimension_counts": {
+                            k: len(v)
+                            for k, v in aggregated.items()
+                            if k not in ("weak", "_meta")
+                        },
+                    }
+                )
+        total = len(chapters)
+
+        # 立即写进 job 快照：SSE 连接晚于事件发出的场景（页面切后台、
+        # 扫描启动很快）下，前端还能从 GET /scan 拿到总章数。
+        job.total_chapters += total
+        emit(
+            {
+                "event": "scan.chapters_discovered",
+                "job_id": job.job_id,
+                "material_id": material.material_id,
+                "title": material.title,
+                "chapters_total": total,
+            }
+        )
+
+        def profiler_progress(payload: dict[str, Any]) -> None:
+            # profiler 的 chapter_ok 不带进度——由 _one 统一发带 index/total 的版本
+            if payload.get("event") == "scan.chapter_ok":
+                return
+            emit(payload)
 
         async def _one(chapter_no: int) -> tuple[int, ChapterProfile | None]:
-            nonlocal cached
+            nonlocal cached, finished
             chapter_scenes = by_chapter[chapter_no]
             title = chapter_scenes[0].chapter_title if chapter_scenes else ""
             key = digest_key(
@@ -366,12 +435,16 @@ class ChapterProfileService:
             )
             if old is not None and old.cache_key == key:
                 cached += 1
+                job.cached_chapters += 1
+                finished += 1
                 emit(
                     {
                         "event": "scan.chapter_cached",
                         "job_id": job.job_id,
                         "chapter_no": chapter_no,
                         "chapter_title": title,
+                        "index": finished,
+                        "total": total,
                     }
                 )
                 return chapter_no, None
@@ -387,13 +460,48 @@ class ChapterProfileService:
                     aliases=aliases,
                     speaker_lines=speaker_lines,
                     content_hash=content_hash,
-                    on_progress=emit,
+                    on_progress=profiler_progress,
                 )
             if profile is not None:
                 self.store.replace_profile(profile, profile.observations)
+                if self.relation_store is not None and profile.relations:
+                    self.relation_store.replace_chapter_relations(
+                        character_id,
+                        material.material_id,
+                        chapter_no,
+                        profile.relations,
+                    )
+                # 每章一落库：档案 + 观察项 + 关系 + 聚合事实都在这一章结束时写。
+                await _incremental_aggregate()
+            finished += 1
+            if profile is not None:
+                job.done_chapters += 1
+                emit(
+                    {
+                        "event": "scan.chapter_ok",
+                        "job_id": job.job_id,
+                        "chapter_no": chapter_no,
+                        "chapter_title": title,
+                        "observations": len(profile.observations),
+                        "relations": len(profile.relations),
+                        "index": finished,
+                        "total": total,
+                    }
+                )
+            else:
+                job.failed_chapters += 1
+                emit(
+                    {
+                        "event": "scan.chapter_failed",
+                        "job_id": job.job_id,
+                        "chapter_no": chapter_no,
+                        "error": self.profiler.last_error or "没有产出档案",
+                        "index": finished,
+                        "total": total,
+                    }
+                )
             return chapter_no, profile
 
-        chapters = sorted(by_chapter)
         results = await asyncio.gather(
             *(_one(ch) for ch in chapters), return_exceptions=True
         )
@@ -404,13 +512,22 @@ class ChapterProfileService:
                 failed_chapters.append(
                     {"chapter_no": 0, "error": str(item)}
                 )
+                finished += 1
+                job.failed_chapters += 1
+                emit(
+                    {
+                        "event": "scan.chapter_failed",
+                        "job_id": job.job_id,
+                        "chapter_no": 0,
+                        "error": str(item),
+                        "index": finished,
+                        "total": total,
+                    }
+                )
                 continue
             chapter_no, profile = item
             if profile is not None:
                 profiled += 1
-
-        job.done_chapters += profiled
-        job.cached_chapters += cached
 
         # ④ 标题归并（Stage ③.5，模型只提议同义；门槛仍由代码判定）
         #    → 跨章聚合（**规则**，不调模型）
@@ -420,7 +537,59 @@ class ChapterProfileService:
         aggregated = self.aggregator.aggregate(
             character_id, material.material_id, aliases=aliases
         )
+
+        # Stage Ⅳ-b：按章节顺序把逐章故事脉络写成全书梗概，
+        # 落成 source_kind='scan' 的 story_synopsis 事实。
+        synopsis_key = (character_id, material.material_id, content_hash)
+        if synopsis_key not in self._synopsis_cache:
+            profiles_for_synopsis = self.store.list_profiles(
+                character_id, material.material_id
+            )
+            result = await self.synopsis_builder.build(
+                material.title, profiles_for_synopsis
+            )
+            if (result.synopsis or "").strip():
+                # ChapterObservation 不带章号，按章逐批取（走章节索引）
+                evidence: list[dict[str, str]] = []
+                for profile in profiles_for_synopsis:
+                    for obs in self.store.list_observations_for_chapter(
+                        character_id, material.material_id, profile.chapter_no
+                    ):
+                        if obs.quote:
+                            evidence.append(
+                                {
+                                    "quote": obs.quote,
+                                    "source": f"第{profile.chapter_no}章",
+                                }
+                            )
+                        if len(evidence) >= 3:
+                            break
+                    if len(evidence) >= 3:
+                        break
+                self._synopsis_cache[synopsis_key] = {
+                    "title": material.title,
+                    "detail": result.synopsis.strip(),
+                    "evidence": evidence,
+                }
+            else:
+                self._synopsis_cache[synopsis_key] = None
+        synopsis_item = self._synopsis_cache[synopsis_key]
+        if synopsis_item is not None:
+            aggregated.setdefault(STORY_SYNOPSIS_CATEGORY, []).append(
+                dict(synopsis_item)
+            )
+            emit(
+                {
+                    "event": "scan.book_synopsis",
+                    "job_id": job.job_id,
+                    "material_id": material.material_id,
+                    "chars": len(synopsis_item["detail"]),
+                }
+            )
+
         self._write_facts(character_id, material.material_id, aggregated)
+        if self.relation_service is not None:
+            self.relation_service.rebuild(character_id, material.material_id)
 
         emit(
             {
@@ -803,6 +972,25 @@ class ChapterProfileService:
             observations_by_chapter=observations_by_chapter,
             dimensions=dimensions,
         )
+
+        # 人物故事线：覆盖总纲合成器给的通过线，明确按章节顺序叙述。
+        # 与「全书梗概」不同——这里只讲这个人，不讲整本书。
+        storylines = await self.storyline_builder.build(display, profiles)
+        if storylines:
+            result["throughlines"] = [
+                {
+                    "title": item.title,
+                    "chain": item.chain,
+                    "dimensions": [],
+                    "chapters": sorted(set(item.chapters)),
+                    "evidence": [
+                        {"quote": row["quote"], "source": f"第{ch}章"}
+                        for ch in sorted(set(item.chapters))
+                        for row in observations_by_chapter.get(ch, [])[:2]
+                    ][:3],
+                }
+                for item in storylines
+            ]
         self._overview_cache[cache_key] = result
         self._write_overview_facts(
             character_id, material_id, result, job, emit, cached=False
@@ -880,15 +1068,33 @@ class ChapterProfileService:
 
         aliases: dict[str, dict[str, str]] = {}
         failed: list[str] = []
+
+        # 每一类的归并互相独立——串行等 7~9 次模型调用会把尾延迟拖得很长。
+        # 用一个小并发窗口并行（不超过扫描并发数），结果再按 kind 收拢。
+        tasks: list[tuple[str, list[str]]] = []
         for kind, titles in sorted(titles_by_kind.items()):
             uniq = sorted(set(titles))
-            if len(uniq) <= 1:
+            if len(uniq) > 1:
+                tasks.append((kind, uniq))
+
+        sem = asyncio.Semaphore(max(1, min(4, self.concurrency)))
+
+        async def _canon_one(kind: str, uniq: list[str]):
+            async with sem:
+                try:
+                    return kind, await self.canonicalizer.canonicalize(
+                        kind, uniq
+                    ), None
+                except Exception as exc:  # noqa: BLE001 —— 归并失败不阻斳聚合
+                    return kind, {}, str(exc)
+
+        results = await asyncio.gather(
+            *(_canon_one(kind, uniq) for kind, uniq in tasks)
+        )
+        for kind, mapping, error in results:
+            if error:
+                failed.append(f"{kind}: {error}")
                 continue
-            try:
-                mapping = await self.canonicalizer.canonicalize(kind, uniq)
-            except Exception as exc:  # noqa: BLE001 —— 归并失败不阻斳聚合
-                failed.append(f"{kind}: {exc}")
-                mapping = {}
             kind_map = {t: c for t, c in mapping.items() if c and c != t}
             if kind_map:
                 aliases[kind] = kind_map

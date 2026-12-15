@@ -16,8 +16,9 @@
 
 | kind | 门槛 | 理由 |
 |---|---|---|
-| 语言习惯 / 思考方式 / 行为习惯 | **≥2 章** | 只在一章出现的可能���那一章的特例 |
+| 性格 / 语言习惯 / 思考方式 / 行为习惯 | **≥2 章** | 只在一章出现的可能是那一章的特例 |
 | 价值观 / 世界观 / 人生观 | ≥1 | 一条「证据先于结论」本身就是一条主张 |
+| 长处 / 短处 | ≥2 章 | 只在一章出现更像那章的特例，不是稳定长处或短处 |
 
 未达门槛的条目进 ``weak`` 区，**单独列出，不混进正式结论**——
 让人来判断，而不是系统替他决定「这个人物没有这一面」。
@@ -35,12 +36,15 @@ from digital_person.contracts.chapter_profile import (
 
 #: 各类观察项的**复现门槛**（不同章节数下限）。
 RECUR_THRESHOLD: dict[str, int] = {
+    ObservationKind.TRAIT.value: 2,
     ObservationKind.SPEECH_HABIT.value: 2,
     ObservationKind.THINKING_PATTERN.value: 2,
     ObservationKind.BEHAVIOR_HABIT.value: 2,
     ObservationKind.VALUE.value: 1,
     ObservationKind.WORLDVIEW.value: 1,
     ObservationKind.LIFE_PHILOSOPHY.value: 1,
+    ObservationKind.STRENGTH.value: 2,
+    ObservationKind.WEAKNESS.value: 2,
 }
 
 #: 一条结论最多带几条原文依据。

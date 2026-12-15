@@ -32,6 +32,12 @@ from digital_person.contracts.library import (
     SAVED_DIMENSION_GROUPS,
     STORY_SYNOPSIS_CATEGORY,
 )
+from digital_person.contracts.relation import (
+    BASIS_LABELS,
+    CHANGE_KIND_LABELS,
+    POLARITY_LABELS,
+    RELATION_TYPE_LABELS,
+)
 from digital_person.contracts.scan import (
     EVENT_KIND_LABELS,
     ROLE_LABELS,
@@ -138,11 +144,15 @@ class OptionsService:
                 }
                 for key in INDUCTION_DIMENSIONS
             ],
-            # 人物总纲（阶段 ④.5）的两个类别——
-            # 它们**不是维度**，但会出现在扫描草稿区，前端需要标签。
+            # 扫描草稿区里"不是抽取维度"但也要显示标签的类别：
+            # 总纲两项 + 章节优先链路新增的长处 / 短处。
+            # 前端不得写死这些 key，后端加一项前端自动跟上。
             "profile_fact_categories": [
                 {"key": "profile_overview", "label": "人物总纲"},
                 {"key": "profile_throughline", "label": "行事主线"},
+                {"key": "behavior_habit", "label": "行为习惯"},
+                {"key": "strength", "label": "长处"},
+                {"key": "weakness", "label": "短处"},
             ],
             "scan_event_kinds": _options(
                 tuple(EVENT_KIND_LABELS.keys()), EVENT_KIND_LABELS
@@ -157,4 +167,16 @@ class OptionsService:
                 {"key": kind.value, "label": KIND_LABELS.get(kind.value, kind.value)}
                 for kind in ObservationKind
             ],
+            # 人物关系图谱的枚举：类型 / 变化 / 起因 / 倾向。
+            # 前端不写死任何一条——后端加一种关系，界面自动跟上。
+            "relation_types": _options(
+                tuple(RELATION_TYPE_LABELS), RELATION_TYPE_LABELS
+            ),
+            "relation_change_kinds": _options(
+                tuple(CHANGE_KIND_LABELS), CHANGE_KIND_LABELS
+            ),
+            "relation_bases": _options(tuple(BASIS_LABELS), BASIS_LABELS),
+            "relation_polarities": _options(
+                tuple(POLARITY_LABELS), POLARITY_LABELS
+            ),
         }

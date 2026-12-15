@@ -175,13 +175,25 @@ def test_docs_mention_name_normalization():
 
 # ── 数据模型文档必须与代码一致 ────────────────────────
 def test_data_model_doc_lists_all_tables():
-    """data-model.md 必须把九张表都写全，且表名不能写错。"""
+    """data-model.md 必须把所有表都写全，且表名不能写错。"""
     from digital_person.core.fs.database.card_model import TABLE_CARDS
+    from digital_person.core.fs.database.chapter_profile_model import (
+        ALL_TABLES as PROFILE_TABLES,
+    )
     from digital_person.core.fs.database.material_model import ALL_TABLES
+    from digital_person.core.fs.database.relation_model import (
+        ALL_TABLES as RELATION_TABLES,
+    )
     from digital_person.core.fs.database.scan_model import ALL_TABLES as SCAN_TABLES
 
     text = _read("data-model.md")
-    for table in (*ALL_TABLES, TABLE_CARDS, *SCAN_TABLES):
+    for table in (
+        *ALL_TABLES,
+        TABLE_CARDS,
+        *SCAN_TABLES,
+        *PROFILE_TABLES,
+        *RELATION_TABLES,
+    ):
         assert table in text, f"data-model.md 未提到表 {table}"
     # 拼错的表名要挡住——曾经真出现过 materical_*
     assert "materical_" not in text, "表名拼错了（material_ 才对）"

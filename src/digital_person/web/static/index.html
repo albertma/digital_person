@@ -165,6 +165,46 @@
     <!-- 视图 2：人物档案 -->
     <div id="profileStep" class="profile hidden">
       <button id="btnBackToExtract" class="secondary small">← 返回人物列表</button>
+
+      <!-- 提取系统工作流导览：让人一眼看懂「看卡 → 从书里提 → 并回卡」 -->
+      <div id="extractFlow" class="extract-flow">
+        <div class="flow-step active" data-step="1">
+          <span class="flow-num">01</span>
+          <div><b>当前人物特性</b><small>已落库的人物卡 · 唯一真相源</small></div>
+        </div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-step" data-step="2">
+          <span class="flow-num">02</span>
+          <div><b>当前人物关系</b><small>已写进人物卡的关系 · 运行时的事实来源</small></div>
+        </div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-step" data-step="3">
+          <span class="flow-num">03</span>
+          <div><b>从书籍中提取</b><small>按章提取 → 梗概 / 故事线 / 总纲 / 特性 / 关系 → 逐章落库</small></div>
+        </div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-step" data-step="4">
+          <span class="flow-num">04</span>
+          <div><b>提取的关系图谱</b><small>按章节回溯：谁和谁、何时、怎么建立</small></div>
+        </div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-step" data-step="5">
+          <span class="flow-num">05</span>
+          <div><b>合并到人物卡和关系图谱</b><small>看修改内容 → 看修改后的关系图 → 确认写入</small></div>
+        </div>
+      </div>
+
+      <div id="profileTabs" class="profile-tabs">
+        <button class="ptab active" data-ptab="profile">① 当前人物特性</button>
+        <button class="ptab" data-ptab="current-relations">② 当前人物关系</button>
+        <button class="ptab" data-ptab="extract">③ 从书籍中提取</button>
+        <button class="ptab" data-ptab="relations">④ 提取的人物关系图谱</button>
+        <button class="ptab" data-ptab="merge">⑤ 合并到人物卡和关系图谱</button>
+      </div>
+
+      <!-- 面板 1：当前人物特性 -->
+      <div class="ptab-panel" id="ptab-profile">
+      <div class="flow-section-title">01 · 当前人物特性</div>
       <div id="profileBody" class="profile-body">
         <p class="placeholder">加载中…</p>
       </div>
@@ -173,10 +213,31 @@
         <button id="btnUseInStory" class="secondary">在故事中使用</button>
       </div>
       <div id="worksDetail" class="works-detail hidden"></div>
+      <div class="ptab-foot">
+        <button id="btnToCurrentRelations" class="primary">下一步：当前人物关系 →</button>
+      </div>
+      </div>
 
-      <!-- 合并到人物卡：现有内容 vs 合并后内容 -->
+      <!-- 面板 2：当前人物关系（人物卡上已保存的关系） -->
+      <div class="ptab-panel hidden" id="ptab-current-relations">
+      <div class="flow-section-title">02 · 当前人物关系</div>
+      <p class="side-note">
+        这里只显示<b>已经写进人物卡</b>的关系——和「当前人物特性」一样，
+        它是运行时的事实来源。想改它：先去「从书籍中提取」，
+        再在「合并到人物卡」里确认写入。
+      </p>
+      <div id="currentRelations" class="current-relations"></div>
+      <div class="ptab-foot">
+        <button id="btnToExtract" class="primary">下一步：从书籍中提取 →</button>
+        <button id="btnCurrentToGraph" class="secondary">查看关系图谱 →</button>
+      </div>
+      </div>
+
+      <!-- 面板 5：合并到人物卡 —— 修改内容 + 修改后的关系图谱 -->
+      <div class="ptab-panel hidden" id="ptab-merge">
+      <div class="flow-section-title">05 · 合并到人物卡和关系图谱</div>
       <div class="form-block hidden" id="mergeBlock">
-        <h4>合并到人物卡</h4>
+        <h4>预览合并结果 → 确认写入</h4>
         <p class="side-note">
           把抽取到的信息用<b>大模型合并进</b>这张已发布的人物卡。
           合并会保留现有内容的措辞，同时去重、补全新抽取到的条目；
@@ -185,36 +246,117 @@
         </p>
         <button id="btnMergePreview" class="secondary">预览合并结果</button>
         <span id="mergeHint" class="hint"></span>
+        <div id="mergeSteps" class="merge-steps hidden"></div>
+        <div class="flow-substep">修改后的关系图谱</div>
+        <p class="side-note">
+          这是<b>确认写入后</b>人物卡上会有的关系图（按合并预览的结果绘制）。
+          确认前不会落库。
+        </p>
+        <div class="rel-graph-wrap">
+          <div id="mergeRelationGraph" class="rel-graph hidden"></div>
+        </div>
+        <div class="flow-substep">人物卡的修改内容</div>
         <div id="mergePreview" class="merge-preview hidden"></div>
         <div id="mergeActions" class="merge-actions hidden">
           <button id="btnMergeApply" class="primary">确认合并并写入人物卡</button>
           <button id="btnMergeCancel" class="secondary">放弃</button>
         </div>
       </div>
+      <div class="ptab-foot">
+        <button id="btnBackToProfile" class="secondary">← 回到人物特性</button>
+      </div>
+      </div>
 
-      <!-- 深度扫描：切场景 → 按章抽取 → 跨章聚合 → 人物总纲 -->
+      <!-- 面板 3：从书籍中按章提取、汇总、逐章落库、断点续作 -->
+      <div class="ptab-panel hidden" id="ptab-extract">
+      <div class="flow-section-title">03 · 从书籍中按章提取</div>
       <div class="form-block hidden" id="scanBlock">
-        <h4>深度扫描（按章总结）</h4>
+        <h4>按章提取 → 合并 → 总结</h4>
+        <div class="flow-substep">2.1 按章提取与汇总</div>
         <p class="side-note">
           <b>按章提取</b>：切场景 → 每章通读，产出这一章的故事脉络、
-          语言 / 思考 / 行为习惯与三观 → 跨章聚合出正式结论 →
-          把分章内容汇总起来再总结一次人物总纲，并给出<b>覆盖度报告</b>。<br />
+          语言 / 思考 / 行为习惯、三观，以及<b>人物的长处 / 短处</b> →
+          跨章聚合出正式结论 → 把分章内容汇总起来再总结一次人物总纲，
+          并给出<b>覆盖度报告</b>。<br />
           扫描是后台任务，各章互不依赖、可并行，进度会实时显示。
         </p>
         <div class="scan-actions">
           <button id="btnStartScan" class="secondary">开始深度扫描</button>
+          <button id="btnResumeScan" class="secondary">断点继续扫描</button>
           <button id="btnClearScan" class="secondary">清空扫描结果</button>
           <span id="scanHint" class="hint"></span>
         </div>
         <div id="scanProgress" class="scan-progress hidden"></div>
         <div id="scanCoverage" class="scan-coverage hidden"></div>
         <div id="scanDigests" class="scan-digests hidden"></div>
+        <div id="traitSources" class="trait-sources hidden"></div>
         <div id="scanFacts" class="scan-facts hidden"></div>
+        <div id="scanRelations" class="scan-relations hidden"></div>
+        <div id="scanNextStep" class="scan-next hidden">
+          <b>扫描完成。</b> 结果已逐章落库，还没有写进人物卡。
+          <span>下一步：先看提取出的关系图谱，再合并到人物卡。</span>
+          <button id="btnToGraph" class="primary">下一步：查看关系图谱 →</button>
+          <button id="btnGoMerge" class="secondary">直接预览合并结果</button>
+        </div>
+        <div class="flow-substep">2.2 中间结果逐章保存 / 断点续作</div>
         <p class="side-note">
-          扫描结果不会直接写进人物卡。用上面的「合并到人物卡」：
-          系统会把新旧内容合并后<b>再总结、再提取一遍</b>，
-          先给你看修改前 / 修改后对比，确认后才写入。
+          每章分析结束就把档案、观察项、聚合事实写进数据库；
+          「断点继续扫描」会跳过已完成章节，失败章节下次自动重试。
         </p>
+        <div class="flow-substep">2.3 合并到当前人物特性</div>
+        <p class="side-note">
+          扫描结果不会直接写进人物卡。下一步先看<b>关系图谱</b>，
+          再在「⑤ 合并到人物卡和关系图谱」里预览修改前后，确认后才写入。
+          也可以直接用顶部 Tab 跳到任意步骤。
+        </p>
+      </div>
+      </div>
+
+      <!-- 面板 4：提取的人物关系图谱（按章节回溯） -->
+      <div class="ptab-panel hidden" id="ptab-relations">
+        <div class="flow-section-title">04 · 提取的人物关系图谱</div>
+        <p class="side-note">
+          每条关系都记录了<b>在哪本书、第几章建立、怎么建立的</b>。
+          拖动时间轴可以回到任意一章，看当时谁和谁是什么关系。
+          <b>不同书各自一条时间轴</b>——不把两本书的章节混在一起。
+          <br />
+          图上操作：<b>滚轮缩放</b> · <b>拖动空白处平移</b> ·
+          <b>拖拽节点</b> · <b>悬停聚焦</b> · <b>点击边查看详情</b>。
+        </p>
+        <div class="rel-toolbar">
+          <label class="rel-field">书
+            <select id="relWork"></select>
+          </label>
+          <label class="rel-field">第
+            <input type="range" id="relChapter" min="0" max="1" step="1" value="0" />
+            <span id="relChapterLabel" class="rel-chapter-label">书末</span>
+          </label>
+          <label class="rel-check">
+            <input type="checkbox" id="relFormedOnly" /> 只看建立
+          </label>
+          <span id="relHint" class="hint"></span>
+        </div>
+        <div class="rel-graph-wrap">
+          <div id="relGraph" class="rel-graph"></div>
+          <div class="rel-zoom" role="group" aria-label="缩放">
+            <button id="relZoomIn" title="放大">＋</button>
+            <button id="relZoomOut" title="缩小">－</button>
+            <button id="relZoomReset" title="复位">⟲</button>
+          </div>
+          <div id="relLegend" class="rel-legend"></div>
+        </div>
+        <div class="rel-body">
+          <div id="relEdges" class="rel-edges"></div>
+          <div id="relDetail" class="rel-detail">
+            <p class="x-muted">点左边的任意一条关系，查看它是怎么建立、怎么变的。</p>
+          </div>
+        </div>
+        <div id="relWeak" class="rel-weak hidden"></div>
+        <div class="ptab-foot">
+          <button id="btnToMerge" class="primary">下一步：合并到人物卡 →</button>
+          <button id="btnRelRebuild" class="secondary">重算关系（不重扫）</button>
+          <button id="btnRelBack" class="secondary">← 回到人物特性</button>
+        </div>
       </div>
     </div>
 
@@ -485,8 +627,9 @@
       <h3>大模型 API 配置</h3>
       <p class="side-note wide-note">
         当前生效的模型显示在右上角「模型 …」。<b>页面不接收密钥</b>——
-        在启动后端之前用环境变量配置（或在项目根目录的 <code>.env</code> 里写），
-        然后重启应用才会生效。
+        用环境变量配置后重启应用才生效。<code>.env</code> 的位置：
+        源码运行放项目根目录；<b>Electron 打包版放 <code>~/.digital_person/.env</code></b>
+        （打包版的当前目录不是项目根，读不到项目里的 <code>.env</code>）。
       </p>
 
       <div class="form-block">
@@ -534,6 +677,7 @@
 
 </main>
 
+<script src="/static/silhouettes.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

@@ -377,6 +377,20 @@ async def test_profiler_caps_items_per_kind():
         assert len(profile.by_kind(kind.value)) <= MAX_ITEMS_PER_KIND
 
 
+@pytest.mark.asyncio
+async def test_missing_kind_retries_are_capped():
+    """模型整类漏写时，每章最多补 2 类，不能把一章的调用数翻几倍。"""
+    stub = _Stub({"story_line": "故事。", "turning_point": "局面未变。"})
+    profiler = ChapterProfiler(stub, kind_retry_limit=2)
+    profile = await profiler.profile_chapter(
+        "波洛", "poirot", "m1", 1, "第一章", _scenes(),
+        aliases=["波洛"], content_hash="h",
+    )
+    assert profile is not None
+    # 1 次主调用 + 最多 2 次补写（而不是 9 类各补一次）
+    assert len(stub.calls) == 3, len(stub.calls)
+
+
 # ── 缓存键 ──────────────────────────────────────────
 
 
@@ -462,6 +476,7 @@ def test_aggregator_allows_single_chapter_for_values():
 def test_aggregator_maps_kinds_to_fact_categories():
     """kind → 人物卡上的事实分类。"""
     store = _Store([
+        _group("trait", "G", 2),
         _group("speech_habit", "A", 2),
         _group("thinking_pattern", "B", 2),
         _group("behavior_habit", "C", 2),
@@ -471,8 +486,9 @@ def test_aggregator_maps_kinds_to_fact_categories():
     ])
     agg = ProfileAggregator(store)
     out = agg.aggregate("poirot", "m1")
+    # 性格与行为习惯是**两个**维度：前者是特质，后者是可观察的动作
     assert set(out) >= {
-        "speech_habit", "thinking_habit", "trait",
+        "trait", "behavior_habit", "speech_habit", "thinking_habit",
         "values", "worldview", "life_philosophy",
     }
 

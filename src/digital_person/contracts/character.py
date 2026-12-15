@@ -239,20 +239,44 @@ class ExpressionStyle(BaseModel):
 
 
 class BehaviorStyle(BaseModel):
-    """行为习惯。"""
+    """行为习惯：反复出现的可观察动作，不是性格形容词。"""
 
-    micro_actions: list[str] = Field(default_factory=list)
+    micro_actions: list[str] = Field(
+        default_factory=list,
+        description="行为习惯：反复出现的具体动作、待人方式、压力下的反应",
+    )
     decision_pattern: str | None = None
     social_pattern: str | None = None
     under_stress: str | None = None
 
 
+class RelationChange(BaseModel):
+    """一次关系变化（人物卡上保存的精简历史）。"""
+
+    chapter_no: int = 0
+    change_kind: str = "formed"
+    summary: str = ""
+    quote: str = ""
+
+
 class Relationship(BaseModel):
-    """与其他角色的关系。"""
+    """与其他角色的关系。
+
+    ``target`` / ``relation`` / ``attitude`` 是三重奏的老字段；
+    其余字段由「人物关系图谱」引入，**全部可选**——旧卡照常反序列化。
+    """
 
     target: str
     relation: str
     attitude: str | None = None
+    #: 这段关系是在哪份资料里建立的。
+    material_id: str | None = None
+    #: 从第几章开始（故事内时间）。
+    since_chapter: int | None = None
+    status: Literal["active", "ended", "tentative"] = "active"
+    polarity: str = "neutral"
+    evidence: list[Evidence] = Field(default_factory=list)
+    history: list[RelationChange] = Field(default_factory=list)
 
 
 class SpeechExample(BaseModel):
@@ -294,6 +318,9 @@ class Throughline(BaseModel):
     dimensions: list[str] = Field(
         default_factory=list,
         description="这条主线来自哪些维度（trait / thinking_habit / …）",
+    )
+    chapters: list[int] = Field(
+        default_factory=list, description="这条主线依据的章节号（按书中顺序）"
     )
     evidence: list[Evidence] = Field(
         default_factory=list, description="原文依据（来自被引用的维度条目）"

@@ -42,6 +42,9 @@ from digital_person.core.bu.chapter_profile.chapter_prompts import (
 from digital_person.core.bu.chapter_profile.observation_validator import (
     validate_items,
 )
+from digital_person.core.bu.chapter_profile.relation_validator import (
+    validate_relations,
+)
 from digital_person.core.bu.chapter_profile.quote_backfiller import (
     QuoteBackfiller,
 )
@@ -65,6 +68,12 @@ MAX_ITEMS_PER_KIND = 4
 #: 每类最多给模型几条。
 MAX_PROMPT_ITEMS = 5
 
+#: 人物关系每章最多给模型几条。
+#:
+#: 群像小说（东方快车、水浒）一章能交代十几对关系，
+#: 用观察项的 5 条上限会漏掉一大半。
+MAX_RELATIONS_PROMPT = 12
+
 
 class _ObservationItem(BaseModel):
     """模型输出的一条观察。"""
@@ -74,28 +83,50 @@ class _ObservationItem(BaseModel):
     quote: str = Field(default="", description="逐字原文")
 
 
+class _RelationItem(BaseModel):
+    """模型输出的一条关系观察。"""
+
+    source: str = Field(default="", description="关系的这一端（谁）")
+    target: str = Field(default="", description="对方在原文里的称呼")
+    relation_type: str = Field(default="other", description="关系类型（受控枚举）")
+    label: str = Field(default="", description="具体说法，如「挚友」")
+    attitude: str = Field(default="", description="他对此人的态度")
+    change_kind: str = Field(default="sustained", description="变化种类")
+    basis: str = Field(default="other", description="怎么变成这样的")
+    polarity: str = Field(default="neutral", description="positive/neutral/negative")
+    summary: str = Field(default="", description="这一章关系发生了什么")
+    quote: str = Field(default="", description="逐字原文")
+
+
 class _ChapterResult(BaseModel):
     """模型输出的一章档案。"""
 
     story_line: str = Field(default="", description="故事脉络")
     turning_point: str = Field(default="", description="转折 / 落点")
+    traits: list[_ObservationItem] = Field(default_factory=list)
     speech_habits: list[_ObservationItem] = Field(default_factory=list)
     thinking_patterns: list[_ObservationItem] = Field(default_factory=list)
     behavior_habits: list[_ObservationItem] = Field(default_factory=list)
     values: list[_ObservationItem] = Field(default_factory=list)
     worldview: list[_ObservationItem] = Field(default_factory=list)
     life_philosophy: list[_ObservationItem] = Field(default_factory=list)
+    strengths: list[_ObservationItem] = Field(default_factory=list)
+    weaknesses: list[_ObservationItem] = Field(default_factory=list)
+    relations: list[_RelationItem] = Field(default_factory=list)
 
 
 class _KindOnlyResult(BaseModel):
     """补写某一类时的输出。"""
 
+    traits: list[_ObservationItem] = Field(default_factory=list)
     speech_habits: list[_ObservationItem] = Field(default_factory=list)
     thinking_patterns: list[_ObservationItem] = Field(default_factory=list)
     behavior_habits: list[_ObservationItem] = Field(default_factory=list)
     values: list[_ObservationItem] = Field(default_factory=list)
     worldview: list[_ObservationItem] = Field(default_factory=list)
     life_philosophy: list[_ObservationItem] = Field(default_factory=list)
+    strengths: list[_ObservationItem] = Field(default_factory=list)
+    weaknesses: list[_ObservationItem] = Field(default_factory=list)
 
 
 class _QuoteItem(BaseModel):
@@ -113,12 +144,15 @@ class _QuoteBackfill(BaseModel):
 
 #: 结果字段名 → kind。
 _KIND_FIELDS: tuple[tuple[str, ObservationKind], ...] = (
+    ("traits", ObservationKind.TRAIT),
     ("speech_habits", ObservationKind.SPEECH_HABIT),
     ("thinking_patterns", ObservationKind.THINKING_PATTERN),
     ("behavior_habits", ObservationKind.BEHAVIOR_HABIT),
     ("values", ObservationKind.VALUE),
     ("worldview", ObservationKind.WORLDVIEW),
     ("life_philosophy", ObservationKind.LIFE_PHILOSOPHY),
+    ("strengths", ObservationKind.STRENGTH),
+    ("weaknesses", ObservationKind.WEAKNESS),
 )
 
 
@@ -198,8 +232,14 @@ def _format_confirmed_dialogue(
 class ChapterProfiler:
     """Stage ③ 主实现。"""
 
-    def __init__(self, structured: StructuredOutputServiceBase) -> None:
+    def __init__(
+        self,
+        structured: StructuredOutputServiceBase,
+        kind_retry_limit: int = 2,
+    ) -> None:
         self.structured = structured
+        #: 每章最多补写几类；见 AppConfig.scan_kind_retry_limit。
+        self.kind_retry_limit = max(0, int(kind_retry_limit))
         self.backfiller = QuoteBackfiller(structured)
         #: 失败记录（章号 + 原因），供覆盖度报告使用。
         self.errors: list[dict[str, Any]] = []
@@ -233,6 +273,7 @@ class ChapterProfiler:
             chapter_text=chapter_text,
             confirmed_dialogue=dialogue,
             max_items=MAX_PROMPT_ITEMS,
+            max_relations=MAX_RELATIONS_PROMPT,
         )
 
         raw = None
@@ -302,6 +343,18 @@ class ChapterProfiler:
             coverage=coverage,
         )
 
+        # 关系观察：单独一套校验（对方必须在本章出现、不能是自己）。
+        relations = validate_relations(
+            list(getattr(raw, "relations", None) or []),
+            chapter_text=chapter_text,
+            aliases=aliases,
+            chapter_no=chapter_no,
+            chapter_title=chapter_title,
+            character_id=character_id,
+            material_id=material_id,
+            default_source=name,
+        )
+
         # 引文补抄：校验丢掉引文的条目，专项补一次。
         # 没引文的结论 = 没法逐字验证的结论——
         # 抽得再对，用户也没法核对（实测：61/161 条事实无引文）。
@@ -322,6 +375,7 @@ class ChapterProfiler:
             turning_point=(raw.turning_point or "").strip(),
             scenes=[s.scene_id for s in scenes],
             observations=observations,
+            relations=relations,
             coverage=coverage,
             cache_key=digest_key(
                 material_id, character_id, content_hash, chapter_no
@@ -334,6 +388,7 @@ class ChapterProfiler:
                     "chapter_no": chapter_no,
                     "chapter_title": chapter_title,
                     "observations": len(observations),
+                    "relations": len(relations),
                 }
             )
         return profile
@@ -350,10 +405,14 @@ class ChapterProfiler:
         observations: list[ChapterObservation],
         coverage: dict[str, int],
     ) -> None:
-        """某一类空了就单独补一次。"""
+        """某一类空了就单独补一次（每章最多补 ``kind_retry_limit`` 类）。"""
+        tried = 0
         for field, kind in _KIND_FIELDS:
             if coverage.get(kind.value, 0) > 0:
                 continue
+            if tried >= self.kind_retry_limit:
+                break
+            tried += 1
             prompt = KIND_RETRY_PROMPT.format(
                 kind_label=kind.value,
                 kind_key=field,

@@ -48,8 +48,25 @@ def test_index_served(client):
 
 
 def test_static_assets_served(client):
-    for path in ("/static/app.js", "/static/style.css"):
+    for path in (
+        "/static/app.js",
+        "/static/style.css",
+        "/static/silhouettes.js",
+    ):
         assert client.get(path).status_code == 200, path
+
+
+def test_silhouette_library_is_loaded_before_app(client):
+    """剪影是素材：必须单独成文件，且在 app.js 之前加载。"""
+    html = client.get("/").text
+    assert 'src="/static/silhouettes.js"' in html
+    assert html.index("/static/silhouettes.js") < html.index("/static/app.js")
+    script = client.get("/static/silhouettes.js").text
+    assert "SILHOUETTE_LIBRARY" in script
+    for culture in ("cn", "west"):
+        for gender in ("male", "female", "unknown"):
+            assert f"'{culture}-{gender}'" in script, (culture, gender)
+        assert f"'{culture}-hero'" in script
 
 
 def test_health(client):
@@ -1124,7 +1141,61 @@ def test_scan_block_dom_exists(client):
     assert 'id="scanProgress"' in html
     assert 'id="scanCoverage"' in html
     assert 'id="scanFacts"' in html
+    assert 'id="traitSources"' in html
+    assert 'id="btnResumeScan"' in html
     assert 'id="btnSaveScan"' not in html
+    # 工作流导览：01 看卡 → 02 从书里提 → 03 合并回卡
+    assert 'id="extractFlow"' in html
+    # 三个 Tab 面板：人物特性 / 提取 / 合并
+    assert 'id="profileTabs"' in html
+    for panel in (
+        'ptab-profile',
+        'ptab-current-relations',
+        'ptab-extract',
+        'ptab-merge',
+        'ptab-relations',
+    ):
+        assert f'id="{panel}"' in html, panel
+    for btn in (
+        'btnToCurrentRelations',
+        'btnCurrentToGraph',
+        'btnToExtract',
+        'btnToGraph',
+        'btnToMerge',
+        'btnBackToProfile',
+    ):
+        assert f'id="{btn}"' in html, btn
+    # 当前人物关系面板的容器 + 合并预览里的关系图
+    assert 'id="currentRelations"' in html
+    assert 'id="mergeRelationGraph"' in html
+    # 扫描完成后引导到下一步；合并预览按特性分步显示
+    assert 'id="scanNextStep"' in html
+    assert 'id="btnGoMerge"' in html
+    assert 'id="mergeSteps"' in html
+    # 人物关系图谱：书选择 / 时间轴 / 图 / 边列表 / 详情
+    for node in (
+        'relWork',
+        'relChapter',
+        'relChapterLabel',
+        'relFormedOnly',
+        'relGraph',
+        'relZoomIn',
+        'relZoomOut',
+        'relZoomReset',
+        'relLegend',
+        'relEdges',
+        'relDetail',
+        'relWeak',
+    ):
+        assert f'id="{node}"' in html, node
+    for label in (
+        '01 · 当前人物特性',
+        '02 · 当前人物关系',
+        '03 · 从书籍中按章提取',
+        '04 · 提取的人物关系图谱',
+        '05 · 合并到人物卡和关系图谱',
+    ):
+        assert label in html, label
 
 
 def test_model_settings_tab_documents_both_providers(client):
@@ -1276,6 +1347,61 @@ def test_scan_overview_shows_up_in_merge_preview(client):
     assert "总纲" in groups, f"总纲没进对比：{groups}"
 
 
+def test_strength_and_weakness_flow_into_merge_preview(client):
+    """章节抽取出的长处 / 短处要出现在合并预览的独立对比栏。"""
+    import time
+
+    cid = "holmes_canon_v1"
+    before = client.get(f"/api/library/characters/{cid}", headers=HEADERS).json()
+    client.post(
+        "/api/library/characters",
+        headers=HEADERS,
+        json={"name": before["card"]["meta"]["name"], "character_id": cid},
+    )
+    mat = client.post(
+        "/api/materials",
+        headers=HEADERS,
+        json={
+            "title": "长短处探针",
+            "content": (
+                "第一章　观察\n\n福尔摩斯仔细观察脚印，说：「观察入微是我的本事。」\n\n"
+                "第二章　盲点\n\n他再次俯身看脚印，说：「我对非理性缺乏耐心。」\n"
+            ),
+        },
+    ).json()
+    client.post(
+        f"/api/materials/{mat['material_id']}/characters",
+        headers=HEADERS,
+        json={"character_id": cid},
+    )
+    res = client.post(
+        f"/api/library/characters/{cid}/scan", headers=HEADERS, json={}
+    )
+    assert res.status_code == 200, res.text
+    for _ in range(200):
+        job = client.get(
+            f"/api/library/characters/{cid}/scan", headers=HEADERS
+        ).json()
+        if job.get("status") in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    assert job.get("status") == "done", job
+
+    res = client.post(
+        f"/api/library/characters/{cid}/merge-preview", headers=HEADERS, json={}
+    )
+    assert res.status_code == 200, res.text
+    dims = res.json()["dimensions"]
+    groups = {d["group"] for d in dims}
+    assert "长处" in groups, groups
+    assert "短处" in groups, groups
+    strength = next(d for d in dims if d["group"] == "长处")
+    weakness = next(d for d in dims if d["group"] == "短处")
+    # 必须是这次扫描抽到的新条目，而不是卡上原有的长处 / 短处
+    assert "洞察敏锐" in strength["added"], strength
+    assert "不耐烦迷信说法" in weakness["added"], weakness
+
+
 # ── 抽取结果 → 人工编辑 → 确认保存到人物卡 ──────────
 def test_save_extracted_endpoint_writes_to_card(client):
     """确认保存：抽取结果写进人物卡的六个维度。"""
@@ -1332,9 +1458,12 @@ def test_save_extracted_endpoint_writes_to_card(client):
     groups = {g["key"]: g for g in body["saved_dimensions"]}
     assert set(groups) == {
         "trait",
-        "worldview",
+        "behavior_habit",
         "thinking_habit",
         "speech_habit",
+        "strength",
+        "weakness",
+        "worldview",
         "case",
         "experience",
     }
@@ -1510,17 +1639,23 @@ def test_saved_dimension_groups_come_from_backend(client):
     groups = opts["saved_dimension_groups"]
     assert [g["key"] for g in groups] == [
         "trait",
-        "worldview",
+        "behavior_habit",
         "thinking_habit",
         "speech_habit",
+        "strength",
+        "weakness",
+        "worldview",
         "case",
         "experience",
     ]
     assert [g["label"] for g in groups] == [
         "性格",
-        "三观",
+        "行为习惯",
         "思考习惯",
         "表达习惯",
+        "长处",
+        "短处",
+        "三观",
         "经验",
         "经历",
     ]
@@ -1694,6 +1829,73 @@ def test_scan_digests_endpoint_returns_chapter_data(client):
         assert "observations" in p
 
 
+def test_relation_panel_is_sibling_not_nested(client):
+    """四个 Tab 面板必须是**并列**的。
+
+    踩过的坑：插入新面板时少了一个闭合标签，
+    `ptab-relations` 被嵌进了 `ptab-extract` 里。
+    切到「④ 人物关系」时父面板是 hidden，页面看起来就是空白。
+    这里用结构断言锁住层级——只看字符串是发现不了的。
+    """
+    import html as html_lib
+    from html.parser import HTMLParser
+
+    class _ParentParser(HTMLParser):
+        _VOID = {
+            "area", "base", "br", "col", "embed", "hr", "img", "input",
+            "link", "meta", "param", "source", "track", "wbr",
+        }
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.stack: list[str] = []
+            self.parent: dict[str, str | None] = {}
+
+        def handle_starttag(self, tag, attrs):
+            if tag in self._VOID:
+                return
+            node_id = dict(attrs).get("id")
+            if node_id:
+                self.parent[node_id] = self.stack[-1] if self.stack else None
+            self.stack.append(node_id or tag)
+
+        def handle_startendtag(self, tag, attrs):
+            return
+
+        def handle_endtag(self, tag):
+            if tag in self._VOID:
+                return
+            if self.stack:
+                self.stack.pop()
+
+    parser = _ParentParser()
+    parser.feed(client.get("/").text)
+    for panel in (
+        "ptab-profile",
+        "ptab-current-relations",
+        "ptab-extract",
+        "ptab-merge",
+        "ptab-relations",
+    ):
+        assert parser.parent.get(panel) == "profileStep", (
+            f"{panel} 的父节点是 {parser.parent.get(panel)}，应为 profileStep"
+        )
+
+
+def test_options_expose_relation_vocabulary(client):
+    """关系类型 / 变化 / 起因 / 倾向都由后端下发，前端不写死。"""
+    data = client.get("/api/options", headers=HEADERS).json()
+    types = {x["key"] for x in data["relation_types"]}
+    assert {"kinship", "friend", "enemy", "romantic"} <= types
+    assert data["relation_types"][0]["label"] == "亲属"
+    changes = {x["key"] for x in data["relation_change_kinds"]}
+    assert {"formed", "strengthened", "broken"} <= changes
+    bases = {x["key"] for x in data["relation_bases"]}
+    assert {"first_meeting", "betrayal"} <= bases
+    polarities = {x["key"] for x in data["relation_polarities"]}
+    assert {"positive", "neutral", "negative"} == polarities
+
+
 def test_scan_profiles_carry_observations(client):
     """章节优先链路：每章的档案 + 观察项都要能取出来核对。"""
     client.post(
@@ -1730,8 +1932,10 @@ def test_scan_profiles_carry_observations(client):
     assert p["observations"], "档案必须携带观察项（不能只有故事线）"
     for o in p["observations"]:
         assert o["kind"] in (
+            "trait",
             "speech_habit", "thinking_pattern", "behavior_habit",
             "value", "worldview", "life_philosophy",
+            "strength", "weakness",
         )
         assert o["title"]
 

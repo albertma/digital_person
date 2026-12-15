@@ -12,12 +12,17 @@ pip install -e ".[dev]"
 
 # 确认
 digital-person --help
-pytest -q          # 502 项测试，应全绿
+pytest -q                             # 671 项测试，应全绿
+pytest tests/test_relation_api.py -q  # 只跑人物关系图谱的 API 自动化用例
 ```
 
 ### 接真实模型（可选）
 
-不设 Key 时全部命令自动回退 Mock，**离线可跑、零成本**。
+生产入口（CLI / Web / Demo）**必须配置真实模型 Key**，
+未配置会直接报错，不再静默回退 Mock、也不再用示例人物卡覆盖数据库。
+离线 Mock 只保留在 `tests/` 和显式的 `benchmark --offline` 中。
+Electron 打包版的当前目录不是项目根，读不到项目里的 `.env`；
+把 `.env` 放到 `~/.digital_person/.env` 后再启动（源码运行仍读项目根目录的 `.env`）。
 
 ```bash
 # DeepSeek（OpenAI 兼容）
@@ -234,6 +239,38 @@ digital-person library scan-clear "poirot"   # 清空扫描结果
 
 扫描结果落在**草稿区**（`source_kind='scan'`），
 要进人物卡还需在页面上人工确认，或调 `save-extracted`。
+
+### 扫描为什么慢、怎么调
+
+一次 32 章扫描的模型调用大致是：
+
+| 环节 | 次数 | 说明 |
+|---|---|---|
+| 章级抽取 | 32 | 主体，每章一次，产出全部维度 |
+| 引文补抄 | ≤32 | 某些章有观察项没抽到逐字引文时才补 |
+| 标题归并 | ≤9 | 每类一次，**已并发**（以前是串行） |
+| 全文梗概 / 人物故事线 / 人物总纲 | 3 | 每本书各一次 |
+
+模型调用是**网络 I/O**，所以系统用的是 `asyncio` 并发，不是线程——
+真开多线程不会更快（GIL + 等待网络），真正的天花板是模型配额。
+默认同时跑 **3 章**；每章内部的「补齐缺失维度」最多补 **2 类**，
+不再像以前那样每空一类就补一次（一章最多 9 次额外调用）。
+
+可用环境变量调：
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `DIGITAL_PERSON_SCAN_CONCURRENCY` | `3` | 同时在跑的章节数。配额允许时调到 6~8 会明显快；撞 429 就降回来 |
+| `DIGITAL_PERSON_SCAN_KIND_RETRY` | `2` | 每章最多补写几类；设 `0` 完全不补（最快，漏项更多） |
+
+例：
+
+```bash
+DIGITAL_PERSON_SCAN_CONCURRENCY=6 digital-person library scan "poirot"
+```
+
+多本书目前按顺序扫；单本 30 章在 6 并发下通常是几分钟到十几分钟，
+取决于模型单次延迟（常见 20~60 秒/次）。
 
 
 ---

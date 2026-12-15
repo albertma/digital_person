@@ -21,6 +21,8 @@
 | [docs/character-profile-overview.md](docs/character-profile-overview.md) | **人物总纲层（M12）：阶段 ④.5 的设计——总纲 + 因果主线、代码兜底、提示词、落库与运行时注入** |
 | [docs/character-dimension-extraction.md](docs/character-dimension-extraction.md) | **人物要素抽取原理：三观等八个维度怎么从原文归纳出来、两条通道、五道证据关、「0 条」的四种含义** |
 | [docs/chapter-first-extraction-design.md](docs/chapter-first-extraction-design.md) | **人物特性提取重写方案：章节优先架构——数据库设计 / 分层与模块设计 / 提示词 / 校验与聚合规则 / 迁移路线** |
+| [docs/character-relationship-graph.md](docs/character-relationship-graph.md) | **人物关系图谱设计：可回溯的关系时间线——时间模型、状态版本化、两张表、抽取与聚合规则、快照查询、图页面** |
+| [docs/silhouette-library.md](docs/silhouette-library.md) | **剪影库：关系图谱的人物头像——中国古代 / 西式 / 中性 × 男女 × 主人公，选型规则与扩充方法** |
 | [docs/real-model.md](docs/real-model.md) | 真实模型接入指南：Provider 架构、配置、真实模型下踩过的 6 个坑及修复 |
 | [docs/benchmark.md](docs/benchmark.md) | 人物保真度评测体系：评测集自动派生、指标定义、实测基线与调优记录 |
 | [docs/web-ui.md](docs/web-ui.md) | Web 客户端：技术选型实测对比、架构定位、四个页面的实现 |
@@ -40,7 +42,7 @@ pip install -e ".[dev]"
 # 端到端 Demo（离线，无需 API Key）
 python -m digital_person.demo
 
-# Web 客户端（浏览器访问，离线可跑）
+# Web 客户端（浏览器访问，需配置模型 API Key）
 digital-person ui
 
 # 测试
@@ -197,7 +199,7 @@ digital-person library merge "张三丰"            # 预览并写入人物卡
 
 | 区块 | 内容 | 徽标 |
 |---|---|---|
-| **已保存的人物要素** | 人物卡里已经落库的六组（性格 / 三观 / 思考习惯 / 表达习惯 / 经验 / 经历） | 绿色「已保存」 |
+| **已保存的人物要素** | 人物卡里已经落库的九组（性格 / 行为习惯 / 思考习惯 / 表达习惯 / 长处 / 短处 / 三观 / 经验 / 经历）；关系在「当前人物关系」Tab | 绿色「已保存」 |
 | **提取结果** | 刚抽出来、还没写进人物卡的草稿 | 黄色「未保存 · 可编辑」 |
 
 旁边还有「**重新提取**」——先清掉资料库通道的旧结果再抽一遍，不留残留。
@@ -610,7 +612,7 @@ digital-person benchmark --character holmes_canon_v1 --compare --repeat 3
 - ✅ **Web 客户端**：FastAPI + 零构建单页前端，六个页面（对话流式 / 故事演绎 / 人物卡 / 事件流 / 资料库 / 审核台），依赖仅 3.4 MB
 - ✅ 真实模型接入：OpenAI 兼容 + Anthropic Provider、环境变量自动探测、CLI
 - ✅ 人物保真度评测：评测集自动派生、四类用例、十项指标、报告导出、**对照组实验 + 配对 t 检验**
-- ✅ 612 项测试通过（全部离线）
+- ✅ 671 项测试通过（全部离线）
 - ✅ 分发：前端资源随 wheel 分发（`package-data`）+ PyInstaller 单文件可执行（16 MB）
 - ✅ **Electron 桌面客户端**：主进程拉起 backend、跨语言注入契约、按架构隔离打包（.app / .exe / AppImage）
 - ⬜ 前端界面（移动端优化）

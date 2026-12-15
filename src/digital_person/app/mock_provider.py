@@ -23,6 +23,7 @@ def _split_merge_sections(payload: str) -> dict[str, str]:
         "性格摘要": "trait_summary",
         "思考习惯": "thinking_habit",
         "推理方式": "reasoning_style",
+        "行为习惯": "behavior_habit",
         "表达习惯": "speech_habit",
         "句式": "sentence_style",
         "口头禅": "catchphrase",
@@ -36,6 +37,9 @@ def _split_merge_sections(payload: str) -> dict[str, str]:
         "人生观": "life_philosophy",
         "人物总纲": "profile_overview",
         "行事主线": "profile_throughline",
+        "长处": "strength",
+        "短处": "weakness",
+        "关系": "relation",
     }
     sections: dict[str, str] = {}
     # 段落标题形如「【性格】（这一栏只放：……）」——括号里的说明要一并切掉
@@ -50,6 +54,50 @@ def _split_merge_sections(payload: str) -> dict[str, str]:
         else:
             sections[key] = block
     return sections
+
+
+#: 中文小说里常见的称号——用来从原文里找「另一个人」。
+_MOCK_HONORIFICS = (
+    "先生", "中尉", "医生", "小姐", "太太", "上校", "教授", "夫人",
+)
+
+#: 名字前面出现这些字，说明它是词的一部分而不是人名开头。
+_MOCK_STOP = set(
+    "与和把向对的了给是在从跟同里中为及也很就都又再才被让使请说看听拿送带"
+    "以及、，。！？：；“”）】 \n\t"
+)
+
+
+def _mock_person_names(text: str, limit: int = 3) -> list[str]:
+    """从原文里挑若干「带称号的人名」（mock 专用）。
+
+    从称号往左找最近的词边界，取 2~4 字：
+    「里与华生医生」→「华生医生」，「杜波斯克中尉」→「杜波斯克中尉」。
+    """
+    names: list[str] = []
+    for honorific in sorted(_MOCK_HONORIFICS, key=len, reverse=True):
+        idx = text.find(honorific)
+        while idx != -1 and len(names) < limit:
+            for length in (2, 3, 4):
+                start = idx - length
+                if start < 0:
+                    break
+                prev = text[start - 1] if start > 0 else " "
+                if prev in _MOCK_STOP:
+                    name = text[start:idx] + honorific
+                    if name not in names:
+                        names.append(name)
+                    break
+            idx = text.find(honorific, idx + 1)
+        if len(names) >= limit:
+            break
+    return names
+
+
+def _mock_person_name(text: str) -> str:
+    """兼容旧调用：只要一个名字。"""
+    names = _mock_person_names(text, 1)
+    return names[0] if names else ""
 
 
 def _section_items(text: str, marker: str) -> list[str]:
@@ -194,6 +242,10 @@ class MockProvider:
             return self._scan_induce(payload)
         if "【角色：人物总纲】" in system:
             return self._profile(payload)
+        if "【角色：全书梗概】" in system:
+            return self._book_synopsis(payload)
+        if "【角色：人物故事线】" in system:
+            return self._character_storyline(payload)
         # 默认：人物四元组输出
         return self._character_output(payload)
 
@@ -365,6 +417,43 @@ class MockProvider:
                     }
                 ],
             },
+            ensure_ascii=False,
+        )
+
+    def _character_storyline(self, payload: str) -> str:
+        """人物故事线：mock 版按章节顺序拼出一条流水账。"""
+        chapters = []
+        for line in payload.splitlines():
+            m = re.match(r"第 (\d+) 章", line.strip())
+            if m:
+                chapters.append(int(m.group(1)))
+        if not chapters:
+            return json.dumps({"storylines": []}, ensure_ascii=False)
+        return json.dumps(
+            {
+                "storylines": [
+                    {
+                        "title": "按章推进的调查",
+                        "chain": "；".join(f"第{c}章继续调查" for c in chapters),
+                        "chapters": chapters,
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        )
+
+    def _book_synopsis(self, payload: str) -> str:
+        """全书梗概：mock 版按章节顺序拼起每章的故事脉络。"""
+        lines = []
+        for line in payload.splitlines():
+            line = line.strip()
+            if line.startswith("故事脉络："):
+                lines.append(line[len("故事脉络："):])
+        synopsis = "。".join(lines)
+        if len(synopsis) > 500:
+            synopsis = synopsis[:500] + "……"
+        return json.dumps(
+            {"synopsis": synopsis, "key_points": lines[:5]},
             ensure_ascii=False,
         )
 
@@ -552,6 +641,8 @@ class MockProvider:
         dialogue_quote = quotes[0] if quotes else ""
         m_no = re.search(r"第\s*(\d+)\s*章", payload)
         chapter_no = int(m_no.group(1)) if m_no else 1
+        m_name = re.search(r"「(.+?)」在第", payload)
+        self_name = m_name.group(1) if m_name else ""
 
         def _vary(variants: list[str]) -> str:
             """第 N 章拿第 N 个说法（模长度）——同义但字面不同。"""
@@ -567,6 +658,9 @@ class MockProvider:
             {
                 "story_line": f"这一章：{chapter_text.replace(chr(10), '')[:80]}",
                 "turning_point": "局面发生了变化。",
+                "traits": _items(
+                    [_vary(["冷静克制", "沉着冷静", "处变不惊"])]
+                ),
                 "speech_habits": _items(
                     [
                         _vary(["连环短问推进", "连续的短促提问", "短句连问"]),
@@ -582,17 +676,87 @@ class MockProvider:
                 "values": _items([_vary(["证据先于结论", "证据优先于结论"])]),
                 "worldview": _items(["表象之下必有真相"]),
                 "life_philosophy": _items(["一步一步来"]),
+                "strengths": _items(
+                    [_vary(["观察入微", "洞察敏锐", "善于观察"])]
+                ),
+                "weaknesses": _items(
+                    [_vary(["对非理性缺乏耐心", "不耐烦迷信说法", "厌恶非理性"])]
+                ),
+                "relations": self._mock_relations(
+                    chapter_text, self_name, chapter_no
+                ),
             },
             ensure_ascii=False,
         )
 
+    @staticmethod
+    def _mock_relations(
+        chapter_text: str, self_name: str, chapter_no: int
+    ) -> list[dict[str, str]]:
+        """Mock 版关系观察（含非主人公之间的人物关系）。
+
+        两端都必须是**本章原文里真的出现过的称呼**——
+        否则会被校验丢掉，测不出链路。
+        """
+        names = _mock_person_names(chapter_text)
+        if self_name:
+            names = [
+                n for n in names
+                if n not in self_name and self_name not in n
+            ]
+        if not names:
+            return []
+
+        pairs: list[tuple[str, str]] = []
+        if self_name:
+            for target in names[:2]:
+                pairs.append((self_name, target))
+        if len(names) >= 2:
+            pairs.append((names[0], names[1]))
+        if not pairs:
+            return []
+
+        stage = (chapter_no - 1) % 3
+        kinds = (
+            ("formed", "first_meeting", "初次相见", "positive"),
+            ("strengthened", "favor", "共同经历后更加信任", "positive"),
+            ("strained", "conflict", "因做法分歧起了争执", "negative"),
+        )
+        change_kind, basis, summary, polarity = kinds[stage]
+
+        out: list[dict[str, str]] = []
+        for source, target in pairs:
+            quote = ""
+            for sentence in re.split(r"(?<=[。！？])", chapter_text):
+                text = sentence.strip()
+                if len(text) >= 4 and (target in text or source in text):
+                    quote = text
+                    break
+            out.append(
+                {
+                    "source": source,
+                    "target": target,
+                    "relation_type": "friend",
+                    "label": "熟人",
+                    "change_kind": change_kind,
+                    "basis": basis,
+                    "polarity": polarity,
+                    "summary": summary,
+                    "quote": quote,
+                }
+            )
+        return out
+
     #: 同义词表：_title_groups 据此归并（键 = 习惯，值 = 各章的变体说法）。
     _SYNONYM_SETS: list[list[str]] = [
+        ["冷静克制", "沉着冷静", "处变不惊"],
         ["连环短问推进", "连续的短促提问", "短句连问"],
         ["敬称开场", "以敬称开头", "开口先敬称"],
         ["先钉死事实再谈推论", "先核实事实再推理", "事实先行再推论"],
         ["先看现场再问话", "现场优先再问人", "先勘查后询问"],
         ["证据先于结论", "证据优先于结论"],
+        ["观察入微", "洞察敏锐", "善于观察"],
+        ["对非理性缺乏耐心", "不耐烦迷信说法", "厌恶非理性"],
     ]
 
     def _quote_backfill(self, payload: str) -> str:
@@ -739,6 +903,8 @@ class MockProvider:
             ("speech_habit", "expression_habits"),
             ("experience", "timeline"),
             ("case", "known_cases"),
+            ("behavior_habit", "behavior_habits"),
+            ("relation", "relations"),
         ):
             existing = _section_items(sections.get(dim, ""), "现有内容：")
             pending = _section_items(sections.get(dim, ""), "新抽取到的：")
@@ -752,6 +918,14 @@ class MockProvider:
         pending = _section_items(sections.get("catchphrase", ""), "新抽取到的：")
         merged_plain = existing + [i for i in pending if i not in existing]
         out["catchphrases"] = merged_plain
+        # 长处 / 短处：卡片上就是一串简短条目，合并=现有 + 新抽取（去重）
+        for dim, key in (
+            ("strength", "strengths"),
+            ("weakness", "weaknesses"),
+        ):
+            existing = _section_items(sections.get(dim, ""), "现有内容：")
+            pending = _section_items(sections.get(dim, ""), "新抽取到的：")
+            out[key] = existing + [i for i in pending if i not in existing]
         # 称呼方式：对象 → 称呼
         existing = _section_items(sections.get("address_habit", ""), "现有内容：")
         pending = _section_items(sections.get("address_habit", ""), "新抽取到的：")
@@ -805,13 +979,16 @@ class MockProvider:
 
         for key in (
             "traits", "thinking_habits", "expression_habits",
-            "timeline", "known_cases", "throughlines",
+            "timeline", "known_cases", "throughlines", "relations",
+            "behavior_habits",
         ):
             for item in data.get(key) or []:
                 if isinstance(item, dict):
                     item["name"] = clean(item.get("name", ""))
                     item["detail"] = clean(item.get("detail", ""))
         data["catchphrases"] = [clean(x) for x in (data.get("catchphrases") or [])]
+        for key in ("strengths", "weaknesses"):
+            data[key] = [clean(x) for x in (data.get(key) or [])]
         data["address_habits"] = {
             clean(k): clean(v)
             for k, v in (data.get("address_habits") or {}).items()

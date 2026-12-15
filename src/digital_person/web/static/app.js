@@ -32,15 +32,32 @@ const state = {
   materialDetail: null,// 当前资料详情页的数据
   libraryDetail: null, // 当前人物档案页的数据
   profileId: null,     // 当前查看档案的人物
+  profileNation: '',   // 当前人物的国家 / 地域（决定剪影风格）
+  profileRole: '',     // 当前人物的角色（辅助判断文化风格）
+  profileText: '',     // 人物总纲（辅助判断性别）
   addCharacterId: null,// 「添加人物」页正在编辑的人物
   libExtractCharacterId: null, // 「从资料库提取」当前针对的人物
   libExtractName: '',  // 同上，名字（面板标题用）
   libExtractDraft: {}, // 抽取结果草稿（可编辑，未保存）
   scanStream: null,   // EventSource（深度扫描进度）
+  scanPoll: null,     // SSE 断线时的状态轮询兜底
+  scanDigestTimer: null, // 逐章刷新章级档案的防抖计时器
   scanJobId: null,    // 当前扫描任务 id
+  scanChapterTotal: 0,// 本次扫描总章数
+  scanChapterDone: 0, // 已完成章数（成功 / 命中缓存 / 失败）
   scanStatus: '',     // 扫描状态提示（重渲染后要恢复，不然会被清空）
   reviewQueue: [],    // 审核台待审队列
   reviewId: null,     // 当前查看的待审实例
+  // 人物关系图谱：当前书 / 时间轴位置 / 只看建立 / 最近一次数据。
+  rel: {
+    materialId: '',
+    atChapter: 0,
+    formedOnly: false,
+    data: null,
+    timer: null,
+    // 关系图的视图状态：缩放 / 平移 / 节点位置 / 选中边。
+    view: { scale: 1, tx: 0, ty: 0, positions: {}, signature: '', selected: null },
+  },
   // 后端下发的可选项（类别 / 标签 / 模板）。
   // 前端**不写死**这些——后端加一项，这里自动多一项。
   options: {
@@ -138,6 +155,66 @@ function time() {
 }
 
 // ── 标签页 ──────────────────────────────────────────
+$$('#profileTabs .ptab').forEach((btn) => {
+  btn.addEventListener('click', () => switchProfileTab(btn.dataset.ptab));
+});
+const PROFILE_TAB_BY_STEP = {
+  1: 'profile',
+  2: 'current-relations',
+  3: 'extract',
+  4: 'relations',
+  5: 'merge',
+};
+$$('#extractFlow .flow-step').forEach((step) => {
+  step.addEventListener('click', () => {
+    switchProfileTab(PROFILE_TAB_BY_STEP[Number(step.dataset.step)] || 'profile');
+  });
+});
+$('#btnToCurrentRelations').addEventListener('click', () =>
+  switchProfileTab('current-relations'));
+$('#btnCurrentToGraph').addEventListener('click', () => switchProfileTab('relations'));
+$('#btnToExtract').addEventListener('click', () => switchProfileTab('extract'));
+$('#btnToGraph').addEventListener('click', () => switchProfileTab('relations'));
+$('#btnToMerge').addEventListener('click', () => switchProfileTab('merge'));
+$('#btnBackToProfile').addEventListener('click', () => switchProfileTab('profile'));
+$('#btnRelBack').addEventListener('click', () => switchProfileTab('profile'));
+$('#btnRelRebuild').addEventListener('click', runRelationRebuild);
+$('#relZoomIn').addEventListener('click', () => zoomRelGraph(1.2));
+$('#relZoomOut').addEventListener('click', () => zoomRelGraph(1 / 1.2));
+$('#relZoomReset').addEventListener('click', () => {
+  if (!state.rel.view) return;
+  state.rel.view.signature = '';
+  if (state.rel.data) renderRelations(state.rel.data);
+});
+$('#relGraph').addEventListener(
+  'wheel',
+  (ev) => {
+    const box = $('#relGraph');
+    if (!box || !state.rel.data || !box.querySelector('svg')) return;
+    ev.preventDefault();
+    const rect = box.getBoundingClientRect();
+    const x = ((ev.clientX - rect.left) / (rect.width || 1)) * REL_VIEW.width;
+    const y = ((ev.clientY - rect.top) / (rect.height || 1)) * REL_VIEW.height;
+    zoomRelGraph(ev.deltaY < 0 ? 1.1 : 0.9, { x, y });
+  },
+  { passive: false },
+);
+$('#relWork').addEventListener('change', () => {
+  state.rel.materialId = $('#relWork').value;
+  state.rel.atChapter = 0;
+  loadRelations();
+});
+$('#relChapter').addEventListener('input', () => {
+  state.rel.atChapter = Number($('#relChapter').value) || 0;
+  renderRelationChapterLabel(state.rel.data);
+  if (state.rel.timer) clearTimeout(state.rel.timer);
+  state.rel.timer = setTimeout(() => loadRelations(), 250);
+});
+$('#relFormedOnly').addEventListener('change', () => {
+  state.rel.formedOnly = !!$('#relFormedOnly').checked;
+  if (state.rel.data) renderRelations(state.rel.data);
+});
+
 $$('.tab').forEach((tab) => {
   tab.addEventListener('click', () => {
     $$('.tab').forEach((t) => t.classList.remove('active'));
@@ -378,9 +455,27 @@ async function openProfile(characterId) {
   $('#worksDetail').innerHTML = '';
   // 合并区块：先收起来，点了「预览合并结果」再展开
   resetMergeView();
+  // 关系图谱：换人物要清掉上一本的书 / 时间轴，避免串台
+  state.rel = {
+    materialId: '',
+    atChapter: 0,
+    formedOnly: false,
+    data: null,
+    timer: null,
+    view: { scale: 1, tx: 0, ty: 0, positions: {}, signature: '', selected: null },
+  };
   showCardsView('profileStep');
+  switchProfileTab('profile');
   const box = $('#profileBody');
   box.innerHTML = '<p class="placeholder">加载中…</p>';
+  // 没有在跑的任务时，按钮必须可点——重渲染不该把它留在「扫描中」
+  if (!state.scanJobId) {
+    const startBtn = $('#btnStartScan');
+    if (startBtn && startBtn.disabled) {
+      startBtn.disabled = false;
+      startBtn.textContent = '开始深度扫描';
+    }
+  }
 
   let detail;
   try {
@@ -391,8 +486,13 @@ async function openProfile(characterId) {
     return;
   }
   state.libraryDetail = detail;
+  // 「当前人物关系」与「当前人物特性」并列：只展示已写进人物卡的内容。
+  renderCurrentRelations(detail);
 
   const entry = detail.entry || {};
+  state.profileNation = entry.nation || '';
+  state.profileRole = entry.role || '';
+  state.profileText = (detail.card && detail.card.profile && detail.card.profile.overview) || '';
   const card = detail.card;
   box.innerHTML = '';
   box.appendChild(el('h2', 'p-title', entry.name || characterId));
@@ -454,6 +554,10 @@ async function openProfile(characterId) {
           const row = el('div', 'profile-tl');
           row.appendChild(el('div', 'profile-tl-name', line.title || ''));
           row.appendChild(el('div', 'profile-tl-chain', line.chain || ''));
+          if ((line.chapters || []).length) {
+            row.appendChild(el('div', 'profile-tl-chapters',
+              '章节：' + line.chapters.join(' → ')));
+          }
           if ((line.dimensions || []).length) {
             row.appendChild(el('div', 'profile-tl-dims',
               '来自：' + line.dimensions.join('、')));
@@ -502,12 +606,8 @@ async function openProfile(characterId) {
             row.appendChild(bar);
             row.appendChild(el('span', 'p-trait-val', Math.round(it.intensity * 100) + '%'));
           }
-          for (const e of it.evidence || []) {
-            const q = el('div', 'fact-evidence');
-            q.appendChild(el('span', 'w-q-text', `「${e.quote}」`));
-            if (e.source) q.appendChild(el('span', 'w-q-src', e.source));
-            row.appendChild(q);
-          }
+          // 已保存的人物卡只显示结论本身（标题 + 说明）。
+          // 逐字引文留在数据里供演绎使用，不在档案页铺开。
           gi.appendChild(row);
         }
         grid.appendChild(gi);
@@ -515,9 +615,6 @@ async function openProfile(characterId) {
       s.appendChild(grid);
       box.appendChild(s);
     }
-
-    section('长处', (s) => tags(s, intel.cognitive_strengths, 'ok'));
-    section('短处', (s) => tags(s, intel.cognitive_biases, 'warn'));
 
     section('生活年代', (s) => {
       s.appendChild(el('p', 'p-text', eraText(meta, exp)));
@@ -576,6 +673,9 @@ async function openProfile(characterId) {
     } else {
       scanBox.classList.add('hidden');
     }
+    // 关系与特性走同一条流程：这里先展示「解析出来的关系」，
+    // 合并到人物卡后才变成「当前关系」。
+    renderScanRelations(detail.relation_items || []);
   }
   loadScanCoverage(characterId);
 
@@ -623,9 +723,14 @@ function resetMergeView() {
   const preview = $('#mergePreview');
   const actions = $('#mergeActions');
   const hint = $('#mergeHint');
+  const graph = $('#mergeRelationGraph');
   if (preview) {
     preview.innerHTML = '';
     preview.classList.add('hidden');
+  }
+  if (graph) {
+    graph.innerHTML = '';
+    graph.classList.add('hidden');
   }
   if (actions) actions.classList.add('hidden');
   if (hint) hint.textContent = '';
@@ -640,11 +745,13 @@ async function runMergePreview() {
   const hint = $('#mergeHint');
   btn.disabled = true;
   hint.textContent = '正在合并并重新归纳…（两次模型调用，约需一分钟）';
+  renderMergeSteps(null);
   try {
     const res = await api(`/api/library/characters/${cid}/merge-preview`, {
       method: 'POST',
       body: {},
     });
+    renderMergeSteps(res);
     renderMergePreview(res);
     hint.textContent = res.pending_facts
       ? `合并预览：${res.pending_facts} 条抽取事实参与，${res.dimensions.length} 个维度有改动`
@@ -660,8 +767,103 @@ async function runMergePreview() {
   }
 }
 
+/** 按特性分步展示合并进度：有改动的标出新增/改写/去掉数量。 */
+function renderMergeSteps(res) {
+  const box = $('#mergeSteps');
+  if (!box) return;
+  box.classList.remove('hidden');
+  box.innerHTML = '';
+  const groups = [
+    '性格', '行为习惯', '思考习惯', '表达习惯', '经历', '经验',
+    '长处', '短处', '关系', '三观', '总纲',
+  ];
+  const byGroup = {};
+  if (res) for (const d of res.dimensions || []) byGroup[d.group] = d;
+  box.appendChild(el('div', 'merge-steps-title',
+    res ? '按特性核对合并结果' : '正在按特性合并并重新归纳…'));
+  for (const g of groups) {
+    const d = byGroup[g];
+    const row = el('div', 'merge-step');
+    let status = '等待中';
+    if (res) {
+      status = d
+        ? `有改动（新增 ${(d.added || []).length} · 改写 ${(d.modified || []).length} · 去掉 ${(d.removed || []).length}）`
+        : '无改动';
+      row.classList.add(d ? 'changed' : 'unchanged');
+    } else {
+      row.classList.add('pending');
+    }
+    row.appendChild(el('span', 'merge-step-name', g));
+    row.appendChild(el('span', 'merge-step-status', status));
+    box.appendChild(row);
+  }
+  box.appendChild(el('div', 'merge-steps-phase',
+    res ? '① 合并条目 ✓　② 重新归纳 ✓' : '① 合并条目 …　② 重新归纳 …'));
+}
+
+/** 合并预览里的「修改后的关系图谱」（按 res.card.relationships 绘制）。 */
+function renderMergedRelationGraph(res) {
+  const box = $('#mergeRelationGraph');
+  if (!box) return;
+  box.innerHTML = '';
+  const card = (res && res.card) || {};
+  const rels = card.relationships || [];
+  box.classList.toggle('hidden', !rels.length);
+  if (!rels.length) {
+    box.classList.remove('hidden');
+    box.appendChild(
+      el('p', 'x-muted', '合并后人物卡上还没有关系。'),
+    );
+    return;
+  }
+
+  const selfName = (card.meta && card.meta.name) || '本人';
+  const selfGender = guessGender(
+    selfName,
+    card.meta && card.meta.role,
+    card.profile && card.profile.overview,
+  );
+  const nodes = [
+    { id: '__self__', name: selfName, kind: 'self', gender: selfGender },
+  ];
+  const links = rels.map((rel, i) => {
+    const id = `rel_${i}`;
+    nodes.push({
+      id,
+      name: rel.target || '',
+      kind: 'character',
+      gender: guessGender(
+        rel.target,
+        rel.relation,
+        rel.attitude,
+        ...((rel.evidence || []).map((e) => e.quote)),
+      ),
+    });
+    return {
+      source: '__self__',
+      target: id,
+      label: rel.relation || '',
+      polarity: rel.polarity || 'neutral',
+      ended: rel.status === 'ended',
+      edge: { target_name: rel.target || '', state: rel },
+    };
+  });
+  const positions = relLayout(nodes, links, REL_VIEW.width, REL_VIEW.height);
+  box.innerHTML = relSvg(nodes, links, positions, {
+    title: '合并后的关系图',
+    arrowPrefix: 'mergeRelArrow',
+    silPrefix: 'merge-',
+    culture: cultureOf(
+      card.meta && card.meta.nation,
+      card.meta && card.meta.role,
+    ),
+  });
+}
+
 /** 渲染「修改前 / 修改后」对比。 */
 function renderMergePreview(res) {
+  // 先画「修改后的关系图谱」——它和下面的文字对比是同一份预览结果。
+  renderMergedRelationGraph(res);
   const box = $('#mergePreview');
   box.innerHTML = '';
   box.classList.remove('hidden');
@@ -1946,12 +2148,17 @@ $('#btnPublish').addEventListener('click', publishCharacter);
 
 $('#btnWorksDetail').addEventListener('click', loadWorksDetail);
 $('#btnMergePreview').addEventListener('click', runMergePreview);
+$('#btnGoMerge').addEventListener('click', () => {
+  switchProfileTab('merge');
+  runMergePreview();
+});
 $('#btnMergeApply').addEventListener('click', runMergeApply);
 $('#btnMergeCancel').addEventListener('click', resetMergeView);
 
 // ── 深度扫描（M11）───────────────────────────────
 $('#btnStartScan').addEventListener('click', runScan);
 $('#btnClearScan').addEventListener('click', clearScan);
+$('#btnResumeScan').addEventListener('click', runScan);
 
 /**
  * 启动深度扫描。
@@ -1967,10 +2174,16 @@ async function runScan() {
   const btn = $('#btnStartScan');
   btn.disabled = true;
   btn.textContent = '扫描中…';
+  switchProfileTab('extract');
   state.scanStatus = '正在启动…';
   $('#scanHint').textContent = state.scanStatus;
   $('#scanProgress').classList.remove('hidden');
   $('#scanProgress').innerHTML = '';
+  state.scanChapterTotal = 0;
+  state.scanChapterDone = 0;
+  const chapterLine = el('div', 'scan-chapter-progress', '章节进度：等待发现章节…');
+  chapterLine.id = 'scanChapterProgress';
+  $('#scanProgress').appendChild(chapterLine);
 
   let job;
   try {
@@ -1996,6 +2209,19 @@ function openScanStream(cid, jobId) {
     `${baseUrl()}/api/library/characters/${cid}/scan/${jobId}/stream?api_key=${encodeURIComponent(apiKey())}`
   );
   state.scanStream = src;
+  // SSE 可能丢事件（代理断连 / 页面后台节流）。
+  // 定期查一次任务终态，保证进度条不会永远停在「扫描中」。
+  state.scanPoll = setInterval(async () => {
+    const jobId = state.scanJobId;
+    if (!jobId) return;
+    try {
+      const job = await api(`/api/library/characters/${cid}/scan`);
+      if (!job || job.job_id !== jobId) return;  // 不是这一轮的任务
+      if (job.status === 'done' || job.status === 'failed') {
+        await finishScan(cid, job);
+      }
+    } catch (_) { /* 查询失败就等下一轮 */ }
+  }, 3000);
   src.addEventListener('scan.started', () => {
     state.scanStatus = '扫描进行中…';
     $('#scanHint').textContent = state.scanStatus;
@@ -2004,9 +2230,17 @@ function openScanStream(cid, jobId) {
     const d = JSON.parse(e.data);
     appendScanLine(`开始读取《${d.title || d.material_id}》…`);
   });
+  src.addEventListener('scan.chapters_discovered', (e) => {
+    const d = JSON.parse(e.data);
+    state.scanChapterTotal = d.chapters_total || 0;
+    state.scanChapterDone = 0;
+    updateScanChapterProgress();
+  });
   // 逐章抽取 → 标题归并 → 跨章聚合。
   src.addEventListener('scan.chapter_ok', (e) => {
     const d = JSON.parse(e.data);
+    bumpScanChapter(d);
+    scheduleScanDigestsRefresh(cid);
     const title = d.chapter_title ? `「${d.chapter_title}」` : '';
     appendScanLine(
       `  第 ${d.chapter_no} 章${title}抽取完成（${d.observations || 0} 条观察）`
@@ -2014,7 +2248,15 @@ function openScanStream(cid, jobId) {
   });
   src.addEventListener('scan.chapter_cached', (e) => {
     const d = JSON.parse(e.data);
+    bumpScanChapter(d);
+    scheduleScanDigestsRefresh(cid);
     appendScanLine(`  第 ${d.chapter_no} 章命中缓存，已跳过`);
+  });
+  src.addEventListener('scan.chapter_failed', (e) => {
+    const d = JSON.parse(e.data);
+    bumpScanChapter(d);
+    scheduleScanDigestsRefresh(cid);
+    appendScanLine(`  第 ${d.chapter_no} 章抽取失败：${d.error || '未知错误'}`);
   });
   src.addEventListener('scan.canonicalized', (e) => {
     const d = JSON.parse(e.data);
@@ -2030,6 +2272,10 @@ function openScanStream(cid, jobId) {
     const dims = Object.keys(counts).length;
     const total = Object.values(counts).reduce((a, b) => a + b, 0);
     appendScanLine(`跨章聚合完成：${total} 条正式事实（${dims} 个维度）`);
+  });
+  src.addEventListener('scan.book_synopsis', (e) => {
+    const d = JSON.parse(e.data);
+    appendScanLine(`全书梗概已生成（${d.chars || 0} 字）`);
   });
   // Stage Ⅳ：分章内容汇总起来再总结一次。
   src.addEventListener('scan.profile_synthesized', (e) => {
@@ -2050,28 +2296,1295 @@ function openScanStream(cid, jobId) {
   });
   src.addEventListener('scan.finished', async (e) => {
     const d = JSON.parse(e.data);
-    closeScanStream();
-    state.scanStatus = '扫描完成';
-    $('#scanHint').textContent = state.scanStatus;
-    $('#btnStartScan').disabled = false;
-    $('#btnStartScan').textContent = '重新扫描';
-    renderScanCoverage(d.coverage || (d.job && d.job.coverage));
-    // 扫完刷新人物档案，把新的草稿显示出来
-    await openProfile(cid);
+    if (d.job_id && d.job_id !== state.scanJobId) return;
+    await finishScan(cid, { status: 'done', coverage: d.coverage });
   });
-  src.addEventListener('scan.failed', (e) => {
+  src.addEventListener('scan.failed', async (e) => {
     const d = JSON.parse(e.data);
-    closeScanStream();
-    state.scanStatus = '扫描失败：' + (d.error || '未知错误');
-    $('#scanHint').textContent = state.scanStatus;
-    $('#btnStartScan').disabled = false;
-    $('#btnStartScan').textContent = '开始深度扫描';
+    if (d.job_id && d.job_id !== state.scanJobId) return;
+    await finishScan(cid, { status: 'failed', error: d.error });
   });
   src.onerror = () => { /* 断线后仍可用接口查终态 */ };
 }
 
+/** 每章结束后刷新章级档案列表（并发事件防抖，避免几十次请求）。 */
+function scheduleScanDigestsRefresh(cid) {
+  if (state.scanDigestTimer) clearTimeout(state.scanDigestTimer);
+  state.scanDigestTimer = setTimeout(() => {
+    state.scanDigestTimer = null;
+    loadScanDigests(cid);
+  }, 300);
+}
+
+/** 更新「已完成 N / 总 M 章」进度行。 */
+function updateScanChapterProgress() {
+  const node = $('#scanChapterProgress');
+  if (!node) return;
+  const total = state.scanChapterTotal || 0;
+  if (!total) {
+    node.textContent = '章节进度：等待发现章节…';
+    return;
+  }
+  const done = Math.min(state.scanChapterDone, total);
+  const pct = Math.round((done / total) * 100);
+  node.textContent = `章节进度：${done} / ${total} 章（剩余 ${total - done} 章 · ${pct}%）`;
+}
+
+/** 收到一章的终态事件后推进计数（并发下以事件里的 index 为准）。 */
+function bumpScanChapter(d) {
+  if (d && d.total) state.scanChapterTotal = d.total;
+  const index = d && d.index ? d.index : state.scanChapterDone + 1;
+  state.scanChapterDone = Math.max(state.scanChapterDone, index);
+  updateScanChapterProgress();
+}
+
 function closeScanStream() {
+  if (state.scanDigestTimer) { clearTimeout(state.scanDigestTimer); state.scanDigestTimer = null; }
+  if (state.scanPoll) { clearInterval(state.scanPoll); state.scanPoll = null; }
   if (state.scanStream) { state.scanStream.close(); state.scanStream = null; }
+}
+
+/** 扫描收尾（SSE 终态与轮询兜底共用）。 */
+async function finishScan(cid, job) {
+  closeScanStream();
+  state.scanJobId = null;
+  const failed = job.status === 'failed';
+  state.scanStatus = failed
+    ? `扫描失败：${job.error || '未知错误'}`
+    : '扫描完成';
+  $('#scanHint').textContent = state.scanStatus;
+  $('#btnStartScan').disabled = false;
+  $('#btnStartScan').textContent = failed ? '开始深度扫描' : '重新扫描';
+  const next = $('#scanNextStep');
+  if (next) next.classList.toggle('hidden', failed);
+  const cov = job.coverage || (job.job && job.job.coverage);
+  if (cov) renderScanCoverage(cov);
+  // 扫完刷新数据，但留在「从书籍中提取」面板提示下一步
+  await openProfile(cid);
+  switchProfileTab('extract');
+}
+
+/** 切换 detail 页的三个工作流 Tab（人物特性 / 提取 / 合并）。 */
+/** 「当前人物关系」面板：人物卡上**已经保存**的关系。 */
+function renderCurrentRelations(detail) {
+  const box = $('#currentRelations');
+  if (!box) return;
+  box.innerHTML = '';
+
+  const card = detail && detail.card;
+  if (!card) {
+    box.appendChild(
+      el('p', 'placeholder', '还没有发布人物卡——先完成提取并发布，关系才会有「当前」版本。'),
+    );
+    return;
+  }
+  const list = card.relationships || [];
+  if (!list.length) {
+    box.appendChild(
+      el(
+        'p',
+        'x-muted',
+        '人物卡上还没有关系。去「③ 从书籍中提取」解析，'
+          + '再在「④ 合并到人物卡」里确认写入。',
+      ),
+    );
+    return;
+  }
+
+  const titles = {};
+  for (const work of detail.relation_works || []) {
+    titles[work.material_id] = work.title;
+  }
+  box.appendChild(el('div', 'cur-rel-count', `已保存 ${list.length} 条关系`));
+
+  for (const rel of list) {
+    const item = el('div', 'cur-rel-item');
+    const top = el('div', 'cur-rel-top');
+    top.appendChild(el('span', 'rel-dot ' + (rel.polarity || 'neutral')));
+    top.appendChild(el('span', 'rel-edge-name', rel.target || ''));
+    top.appendChild(el('span', 'rel-edge-type', rel.relation || ''));
+    if (rel.status && rel.status !== 'active') {
+      top.appendChild(
+        el(
+          'span',
+          'rel-status-badge',
+          rel.status === 'ended' ? '已结束' : '待确认',
+        ),
+      );
+    }
+    item.appendChild(top);
+
+    const meta = [];
+    if (rel.material_id) {
+      meta.push(
+        titles[rel.material_id]
+          ? `《${titles[rel.material_id]}》`
+          : rel.material_id,
+      );
+    }
+    if (rel.since_chapter) meta.push(`第 ${rel.since_chapter} 章起`);
+    if (meta.length) item.appendChild(el('div', 'cur-rel-meta', meta.join(' · ')));
+
+    for (const ev of rel.evidence || []) {
+      const quote = el('div', 'fact-evidence');
+      quote.appendChild(el('span', 'w-q-text', `「${ev.quote}」`));
+      if (ev.source) quote.appendChild(el('span', 'w-q-src', ev.source));
+      item.appendChild(quote);
+    }
+
+    const history = rel.history || [];
+    if (history.length) {
+      item.appendChild(el('div', 'flow-substep', '这条关系的变化'));
+      for (const h of history) {
+        item.appendChild(
+          el(
+            'div',
+            'rel-history-row',
+            `第 ${h.chapter_no} 章 · `
+              + `${relLabel('relation_change_kinds', h.change_kind)}`
+              + (h.summary ? '：' + h.summary : ''),
+          ),
+        );
+      }
+    }
+    box.appendChild(item);
+  }
+}
+
+/** 「从书籍中提取」面板：逐章解析出来的关系（合并前）。 */
+function renderScanRelations(items) {
+  const box = $('#scanRelations');
+  if (!box) return;
+  box.innerHTML = '';
+  const list = items || [];
+  box.classList.toggle('hidden', !list.length);
+  if (!list.length) return;
+
+  box.appendChild(el('div', 'scan-dim-title', '人物关系（逐章解析）'));
+  box.appendChild(
+    el(
+      'p',
+      'side-note',
+      '这些关系是从书里逐章解析出来的草稿；'
+        + '在「③ 合并到人物卡」确认后，才会并入人物卡的当前关系。',
+    ),
+  );
+
+  const byBook = {};
+  for (const item of list) {
+    const book = item.material_title || item.material_id || '';
+    (byBook[book] = byBook[book] || []).push(item);
+  }
+  for (const [book, rows] of Object.entries(byBook)) {
+    if (book) box.appendChild(el('div', 'rel-book-title', `《${book}》`));
+    for (const item of rows) {
+      const row = el('div', 'rel-scan-item');
+      const head = el('div', 'rel-scan-head');
+      head.appendChild(el('span', 'rel-dot ' + (item.polarity || 'neutral')));
+      const pair = item.source && item.source !== item.target
+        ? `${item.source} → ${item.target}`
+        : (item.target || '');
+      head.appendChild(el('span', 'rel-edge-name', pair));
+      head.appendChild(
+        el(
+          'span',
+          'rel-edge-type',
+          relLabel('relation_types', item.relation_type),
+        ),
+      );
+      const span = item.until_chapter
+        ? `第 ${item.from_chapter}–${item.until_chapter} 章`
+        : `第 ${item.from_chapter} 章起`;
+      head.appendChild(el('span', 'rel-edge-since', span));
+      if (item.status === 'ended') {
+        head.appendChild(el('span', 'rel-ended-badge', '已结束'));
+      }
+      row.appendChild(head);
+      if (item.summary) row.appendChild(el('div', 'fact-detail', item.summary));
+      for (const ev of item.evidence || []) {
+        const quote = el('div', 'fact-evidence');
+        quote.appendChild(el('span', 'w-q-text', `「${ev.quote}」`));
+        if (ev.source) quote.appendChild(el('span', 'w-q-src', ev.source));
+        row.appendChild(quote);
+      }
+      box.appendChild(row);
+    }
+  }
+}
+
+// ── 人物关系图谱 ────────────────────────────────────
+//
+// 页面上是「一本书一条时间轴」：拖动滑杆 → 请求 at_chapter 快照，
+// 不在前端重放历史。图的布局是**放射**（焦点居中），
+// 节点几十个时稳定、可解释、截图可比对。
+
+/** 从后端下发的枚举里取中文名（前端不写死）。 */
+function relLabel(kind, key) {
+  const list = (state.options && state.options[kind]) || [];
+  const hit = list.find((x) => x.key === key);
+  return hit ? hit.label : (key || '');
+}
+
+function esc(text) {
+  return String(text === undefined || text === null ? '' : text).replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]),
+  );
+}
+
+/** 一条关系「第一次建立」的章号。 */
+function relFirstChapter(edge) {
+  const history = (edge && edge.history) || [];
+  const first = history.find((s) => s.change_kind === 'formed') || history[0];
+  if (first && first.from_chapter) return first.from_chapter;
+  return (edge && edge.state && edge.state.from_chapter) || 0;
+}
+
+async function loadRelations() {
+  const cid = state.profileId;
+  if (!cid) return;
+  const hint = $('#relHint');
+  if (hint) hint.textContent = '加载中…';
+  const q = new URLSearchParams();
+  if (state.rel.materialId) q.set('material_id', state.rel.materialId);
+  if (state.rel.atChapter) q.set('at_chapter', String(state.rel.atChapter));
+  try {
+    const res = await api(
+      `/api/library/characters/${cid}/relations?${q.toString()}`,
+    );
+    state.rel.data = res;
+    if (res.material_id) state.rel.materialId = res.material_id;
+    renderRelations(res);
+    if (hint) {
+      hint.textContent = (res.edges || []).length
+        ? `${res.edges.length} 条关系`
+        : '还没有关系数据——先对这本书做深度扫描';
+    }
+  } catch (err) {
+    if (hint) hint.textContent = '加载失败：' + err.message;
+  }
+}
+
+function renderRelationChapterLabel(res) {
+  const label = $('#relChapterLabel');
+  if (!label) return;
+  const total = (res && res.chapters_total) || 0;
+  const at = state.rel.atChapter || total;
+  label.textContent = total
+    ? `第 ${at} 章 / 共 ${total} 章${at >= total ? '（书末）' : ''}`
+    : '（还没有章节数据）';
+}
+
+/** 当前时间轴上要显示的关系。
+ *
+ * 「只看建立」不是筛掉边，而是把每条边**换回它建立时的状态**——
+ * 这样拖时间轴看到的是「关系网怎么长出来的」，而不是「现在怎么样了」。
+ */
+function relVisibleEdges(res) {
+  const edges = (res && res.edges) || [];
+  if (!state.rel.formedOnly) return edges;
+  return edges.map((edge) => {
+    const first =
+      (edge.history || []).find((s) => s.change_kind === 'formed')
+      || (edge.history || [])[0]
+      || edge.state;
+    return { ...edge, state: { ...edge.state, ...first } };
+  });
+}
+
+function renderRelations(res) {
+  // 书目切换器
+  const sel = $('#relWork');
+  if (sel) {
+    sel.innerHTML = '';
+    for (const work of res.works || []) {
+      const opt = document.createElement('option');
+      opt.value = work.material_id;
+      opt.textContent = `${work.title}（${work.edges || 0} 条）`;
+      sel.appendChild(opt);
+    }
+    if (res.material_id) sel.value = res.material_id;
+  }
+
+  // 时间轴
+  const range = $('#relChapter');
+  const total = Math.max(1, res.chapters_total || 1);
+  if (range) {
+    range.min = 1;
+    range.max = total;
+    range.value = state.rel.atChapter || total;
+    range.disabled = !(res.chapters_total || 0);
+  }
+  renderRelationChapterLabel(res);
+
+  const edges = relVisibleEdges(res);
+  renderRelGraph(res, edges);
+  renderRelEdges(res, edges);
+  renderRelWeak(res.weak);
+}
+
+// ── 关系图的几何与渲染 ─────────────────────────────
+//
+// 经典网络图的几个要素：曲线边 + 箭头、节点按度数放大、
+// 悬停聚焦、拖拽节点、滚轮缩放、空白处拖拽平移、图例。
+// 零依赖：全部用 SVG + pointer 事件实现。
+
+const REL_VIEW = { width: 1000, height: 640 };
+
+/** 作品风格：中国古代 / 西式 / 看不出来。
+ *
+ * 只看「国家 + 角色」这两个已有字段，不猜内容——
+ * 猜内容的误判（翻译腔的西方小说）比直接给中性剪影更糟。
+ */
+function cultureOf(nation, role) {
+  const text = `${nation || ''} ${role || ''}`.trim();
+  if (!text) return 'neutral';
+  if (
+    /中国|中土|中原|华夏|汉|唐|宋|元|明|清|北宋|南宋|大明|大清|民国|江湖|武林|道士|侠|和尚|僧|公子|小姐|夫人|将军|朝廷|衙门|镖|客栈/.test(
+      text,
+    )
+  ) {
+    return 'cn';
+  }
+  return 'west';
+}
+
+/** 从名字与关系文本里推断性别；推断不出就用 unknown（中性剪影）。 */
+function guessGender(name, ...texts) {
+  const text = [name, ...texts].filter(Boolean).join(' ');
+  if (
+    /夫人|太太|小姐|姑娘|女士|婆婆|嫂|姐姐|妹妹|母亲|妻子|公主|贵妃|娘娘|侍女|丫鬟|她/.test(
+      text,
+    )
+  ) {
+    return 'female';
+  }
+  if (
+    /先生|公子|大人|老爷|少爷|兄|弟弟|父亲|伯|叔|将军|和尚|僧人|道士|他/.test(
+      text,
+    )
+  ) {
+    return 'male';
+  }
+  return 'unknown';
+}
+
+/** 力导向布局：散开、不重叠，连接多的人自然靠近。
+ *
+ * 旧版是固定放射：人多就挤成一圈、标签互相压。
+ * 这里用 Fruchterman-Reingold：
+ *   - 所有节点两两排斥（带碰撞半径，避免头像和名字重叠）
+ *   - 有关系的节点互相吸引（关系越密越靠近）
+ *   - 主人公额外受一点向心力，保持在画面中间附近
+ */
+function relLayout(nodes, links, width, height) {
+  const cx = width / 2;
+  const cy = height / 2;
+  const others = nodes.filter((n) => n.kind !== 'self');
+  const seedRadius = Math.min(width, height) * 0.28;
+  const pos = {};
+
+  // 用放射布局做初值：确定性、不会有随机抖动
+  for (const node of nodes) {
+    if (node.kind === 'self') {
+      pos[node.id] = { x: cx, y: cy };
+      continue;
+    }
+    const idx = others.indexOf(node);
+    const angle = -Math.PI / 2 + (2 * Math.PI * idx) / Math.max(1, others.length);
+    pos[node.id] = {
+      x: cx + seedRadius * Math.cos(angle),
+      y: cy + seedRadius * Math.sin(angle),
+    };
+  }
+  if (nodes.length <= 1) return pos;
+
+  const index = new Map(nodes.map((n, i) => [n.id, i]));
+  const pairs = [];
+  for (const link of links) {
+    const a = index.get(link.source);
+    const b = index.get(link.target);
+    if (a == null || b == null || a === b) continue;
+    pairs.push([a, b]);
+  }
+
+  const radii = nodes.map(relRadius);
+  const k = Math.sqrt((width * height) / Math.max(1, nodes.length)) * 0.72;
+  const padLeft = 110;
+  const padRight = 110;
+  const padTop = 72;
+  const padBottom = 96;
+  let temp = Math.min(width, height) / 6;
+
+  for (let iter = 0; iter < 240; iter += 1) {
+    const disp = nodes.map(() => ({ x: 0, y: 0 }));
+
+    // 两两排斥 + 碰撞
+    for (let i = 0; i < nodes.length; i += 1) {
+      for (let j = i + 1; j < nodes.length; j += 1) {
+        const pi = pos[nodes[i].id];
+        const pj = pos[nodes[j].id];
+        let dx = pi.x - pj.x;
+        let dy = pi.y - pj.y;
+        let d = Math.hypot(dx, dy);
+        if (d < 0.01) {
+          dx = 0.01 * (i - j || 1);
+          dy = 0.01;
+          d = Math.hypot(dx, dy);
+        }
+        const minD = radii[i] + radii[j] + 56;
+        let force = (k * k) / d;
+        if (d < minD) force += (minD - d) * 4;
+        const fx = (dx / d) * force;
+        const fy = (dy / d) * force;
+        disp[i].x += fx;
+        disp[i].y += fy;
+        disp[j].x -= fx;
+        disp[j].y -= fy;
+      }
+    }
+
+    // 关系吸引
+    for (const [a, b] of pairs) {
+      const pa = pos[nodes[a].id];
+      const pb = pos[nodes[b].id];
+      const dx = pb.x - pa.x;
+      const dy = pb.y - pa.y;
+      const d = Math.hypot(dx, dy) || 0.01;
+      const force = (d * d) / k;
+      const fx = (dx / d) * force;
+      const fy = (dy / d) * force;
+      disp[a].x += fx;
+      disp[a].y += fy;
+      disp[b].x -= fx;
+      disp[b].y -= fy;
+    }
+
+    // 向心 + 位移限幅 + 边界
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      const p = pos[node.id];
+      const pull = node.kind === 'self' ? 0.05 : 0.008;
+      disp[i].x += (cx - p.x) * pull;
+      disp[i].y += (cy - p.y) * pull;
+      const d = Math.hypot(disp[i].x, disp[i].y) || 1;
+      const step = Math.min(d, temp);
+      p.x += (disp[i].x / d) * step;
+      p.y += (disp[i].y / d) * step;
+      p.x = Math.min(width - padRight, Math.max(padLeft, p.x));
+      p.y = Math.min(height - padBottom, Math.max(padTop, p.y));
+    }
+    temp *= 0.985;
+  }
+
+  // 社区分离：不同「一伙人」的质心互相推开，避免背景圈叠在一起
+  const groups = relCommunities(nodes, links);
+  if (groups.length > 1) {
+    const sep = groups.length === 2 ? 340 : 270;
+    for (let round = 0; round < 30; round += 1) {
+      const centers = groups.map((group) => {
+        const pts = group.members.map((id) => pos[id]).filter(Boolean);
+        return {
+          x: pts.reduce((sum, p) => sum + p.x, 0) / pts.length,
+          y: pts.reduce((sum, p) => sum + p.y, 0) / pts.length,
+        };
+      });
+      for (let a = 0; a < groups.length; a += 1) {
+        for (let b = a + 1; b < groups.length; b += 1) {
+          const dx = centers[b].x - centers[a].x;
+          const dy = centers[b].y - centers[a].y;
+          const d = Math.hypot(dx, dy) || 0.01;
+          if (d >= sep) continue;
+          const shift = (sep - d) / 2;
+          const ux = dx / d;
+          const uy = dy / d;
+          for (const id of groups[a].members) {
+            pos[id].x -= ux * shift;
+            pos[id].y -= uy * shift;
+          }
+          for (const id of groups[b].members) {
+            pos[id].x += ux * shift;
+            pos[id].y += uy * shift;
+          }
+        }
+      }
+      for (const node of nodes) {
+        pos[node.id].x = Math.min(
+          width - padRight,
+          Math.max(padLeft, pos[node.id].x),
+        );
+        pos[node.id].y = Math.min(
+          height - padBottom,
+          Math.max(padTop, pos[node.id].y),
+        );
+      }
+    }
+  }
+  return pos;
+}
+
+/** 社区发现：贪心最大化模块度，把「一伙人」分到一组。 */
+function relCommunities(nodes, links) {
+  const n = nodes.length;
+  if (n < 3) return [];
+  const index = new Map(nodes.map((node, i) => [node.id, i]));
+  const weights = Array.from({ length: n }, () => new Array(n).fill(0));
+  let totalWeight = 0;
+  for (const link of links) {
+    const a = index.get(link.source);
+    const b = index.get(link.target);
+    if (a == null || b == null || a === b) continue;
+    if (weights[a][b] === 0) totalWeight += 1;
+    weights[a][b] += 1;
+    weights[b][a] += 1;
+  }
+  if (!totalWeight) return [];
+
+  const degree = weights.map((row) => row.reduce((sum, v) => sum + v, 0));
+  const members = new Map(nodes.map((_, i) => [i, new Set([i])]));
+  const tot = new Map(nodes.map((_, i) => [i, degree[i]]));
+
+  const crossWeight = (a, b) => {
+    let sum = 0;
+    for (const i of members.get(a)) {
+      for (const j of members.get(b)) sum += weights[i][j];
+    }
+    return sum;
+  };
+
+  for (;;) {
+    let best = null;
+    const keys = [...members.keys()];
+    for (let x = 0; x < keys.length; x += 1) {
+      for (let y = x + 1; y < keys.length; y += 1) {
+        const a = keys[x];
+        const b = keys[y];
+        const w = crossWeight(a, b);
+        if (!w) continue;
+        const gain =
+          w / totalWeight
+          - (tot.get(a) * tot.get(b)) / (2 * totalWeight * totalWeight);
+        if (!best || gain > best.gain) best = { a, b, gain };
+      }
+    }
+    if (!best || best.gain <= 0) break;
+    for (const node of members.get(best.b)) {
+      members.get(best.a).add(node);
+    }
+    members.delete(best.b);
+    tot.set(best.a, tot.get(best.a) + tot.get(best.b));
+    tot.delete(best.b);
+  }
+
+  const groups = [...members.values()].filter((group) => group.size >= 2);
+  if (groups.length <= 1) return [];
+
+  const colors = ['#5b8def', '#3fa46a', '#c58af9', '#e0a23c', '#4db6ac', '#c0504d'];
+  return groups.map((group, i) => {
+    const list = [...group].map((idx) => nodes[idx]);
+    list.sort((a, b) => (b.degree || 0) - (a.degree || 0));
+    return {
+      members: list.map((node) => node.id),
+      label: `${list[0].name} 等 ${list.length} 人`,
+      color: colors[i % colors.length],
+    };
+  });
+}
+
+/** 凸包 + 外扩，用来画「这一伙人」的背景圈。 */
+function relConvexHull(points) {
+  const pts = points
+    .slice()
+    .sort((a, b) => a.x - b.x || a.y - b.y);
+  if (pts.length < 3) return pts;
+  const cross = (o, a, b) =>
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower = [];
+  for (const p of pts) {
+    while (
+      lower.length >= 2
+      && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0
+    ) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+  const upper = [];
+  for (let i = pts.length - 1; i >= 0; i -= 1) {
+    const p = pts[i];
+    while (
+      upper.length >= 2
+      && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0
+    ) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+function relHullPath(members, positions, pad) {
+  const points = members.map((id) => positions[id]).filter(Boolean);
+  if (points.length < 2) return '';
+
+  // 两个人也能圈：画一个胶囊形，而不是退化成一条线
+  if (points.length === 2) {
+    const [a, b] = points;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (!len) return '';
+    const ux = dx / len;
+    const uy = dy / len;
+    const nx = -uy;
+    const ny = ux;
+    const ext = pad * 0.6;
+    const a2 = { x: a.x - ux * ext, y: a.y - uy * ext };
+    const b2 = { x: b.x + ux * ext, y: b.y + uy * ext };
+    const corners = [
+      { x: a2.x + nx * pad, y: a2.y + ny * pad },
+      { x: b2.x + nx * pad, y: b2.y + ny * pad },
+      { x: b2.x - nx * pad, y: b2.y - ny * pad },
+      { x: a2.x - nx * pad, y: a2.y - ny * pad },
+    ];
+    return (
+      corners
+        .map(
+          (p, i) =>
+            `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`,
+        )
+        .join(' ') + 'Z'
+    );
+  }
+
+  const cx = points.reduce((sum, p) => sum + p.x, 0) / points.length;
+  const cy = points.reduce((sum, p) => sum + p.y, 0) / points.length;
+  const expanded = points.map((p) => {
+    const dx = p.x - cx;
+    const dy = p.y - cy;
+    const d = Math.hypot(dx, dy) || 1;
+    return { x: p.x + (dx / d) * pad, y: p.y + (dy / d) * pad };
+  });
+  const hull = relConvexHull(expanded);
+  if (hull.length < 3) return '';
+  return (
+    hull
+      .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+      .join(' ') + 'Z'
+  );
+}
+
+/** 节点半径：本人固定，其余按度数放大。 *//** 节点半径：本人固定，其余按度数放大。 */
+function relRadius(node) {
+  if (!node) return 16;
+  if (node.kind === 'self') return 28;
+  return 16 + Math.min(8, (node.degree || 0) * 1.5);
+}
+
+/** 把连线端点从节点中心收到圆边上——否则箭头会被节点盖住。 */
+function relShorten(a, b, radiusA, radiusB) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  return {
+    a: { x: a.x + (dx / len) * radiusA, y: a.y + (dy / len) * radiusA },
+    b: { x: b.x - (dx / len) * radiusB, y: b.y - (dy / len) * radiusB },
+  };
+}
+
+/** 二次贝塞尔：相邻边交替向两侧弯，避免标签重叠。 */
+function relBezier(a, b, index) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const bow = (index % 2 === 0 ? 1 : -1) * Math.min(28, len * 0.12);
+  const cx = (a.x + b.x) / 2 + (-dy / len) * bow;
+  const cy = (a.y + b.y) / 2 + (dx / len) * bow;
+  return {
+    d: `M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${cx.toFixed(1)},${cy.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`,
+    lx: 0.25 * a.x + 0.5 * cx + 0.25 * b.x,
+    ly: 0.25 * a.y + 0.5 * cy + 0.25 * b.y,
+  };
+}
+
+/** 图数据 → 节点 / 边模型（节点带度数，边带展示文案）。 */
+function relGraphModel(res, edges) {
+  const degree = {};
+  for (const edge of edges) {
+    degree[edge.source] = (degree[edge.source] || 0) + 1;
+    degree[edge.target] = (degree[edge.target] || 0) + 1;
+  }
+  const textsOf = (id) =>
+    edges
+      .filter((edge) => edge.target === id || edge.source === id)
+      .flatMap((edge) => [
+        edge.source_name,
+        edge.target_name,
+        edge.state && edge.state.label,
+        edge.state && edge.state.summary,
+        edge.state && edge.state.attitude,
+        ...((edge.state && edge.state.evidence) || []).map((e) => e.quote),
+      ]);
+  const nodes = (res.nodes || [])
+    .filter(
+      (n) =>
+        n.kind === 'self'
+        || edges.some((e) => e.target === n.id || e.source === n.id),
+    )
+    .map((n) => ({
+      ...n,
+      degree: degree[n.id] || 0,
+      gender:
+        n.kind === 'self'
+          ? guessGender(n.name, state.profileRole, state.profileText)
+          : guessGender(n.name, ...textsOf(n.id)),
+    }));
+  const links = edges.map((edge, i) => ({
+    source: edge.source,
+    target: edge.target,
+    label:
+      (edge.state && edge.state.label)
+      || relLabel('relation_types', edge.state && edge.state.relation_type),
+    polarity: (edge.state && edge.state.polarity) || 'neutral',
+    ended: !(
+      edge.state
+      && (edge.state.until_chapter === null || edge.state.until_chapter === undefined)
+    ),
+    edge,
+  }));
+  return { nodes, links };
+}
+
+/** 生成 SVG 字符串。 */
+function relSvg(nodes, links, positions, options = {}) {
+  const width = REL_VIEW.width;
+  const height = REL_VIEW.height;
+  const arrow = options.arrowPrefix || 'relArrow';
+  const colors = {
+    positive: '#3fa46a',
+    neutral: '#9aa4b2',
+    negative: '#c0504d',
+  };
+
+  const culture = options.culture || 'neutral';
+  const silPrefix = options.silPrefix || '';
+  let out = `<svg viewBox="0 0 ${width} ${height}" class="rel-svg" role="img" aria-label="${esc(options.title || '人物关系图')}">`;
+  out += '<defs>';
+  if (typeof SILHOUETTE_LIBRARY !== 'undefined') {
+    out += SILHOUETTE_LIBRARY.symbolDefs(silPrefix);
+  }
+  for (const [name, color] of Object.entries(colors)) {
+    out += `<marker id="${arrow}-${name}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${color}" /></marker>`;
+  }
+  out += '</defs><g class="rel-viewport">';
+
+  // 社区背景圈：先把「一伙人」圈出来，再画边和节点
+  const communities = options.communities || [];
+  for (let gi = 0; gi < communities.length; gi += 1) {
+    const group = communities[gi];
+    const path = relHullPath(group.members, positions, 24);
+    if (!path) continue;
+    const points = group.members
+      .map((id) => positions[id])
+      .filter(Boolean);
+    const cx =
+      points.reduce((sum, p) => sum + p.x, 0) / points.length;
+    const topY = Math.min(...points.map((p) => p.y)) - 38;
+    out += `<path class="rel-hull" data-hull="${gi}" d="${path}" style="fill:${group.color};stroke:${group.color}"></path>`;
+    out += `<text class="rel-hull-label" data-hull-label="${gi}" x="${cx.toFixed(1)}" y="${topY.toFixed(1)}" text-anchor="middle">${esc(group.label)}</text>`;
+  }
+
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  links.forEach((link, i) => {
+    const a0 = positions[link.source];
+    const b0 = positions[link.target];
+    if (!a0 || !b0) return;
+    const { a, b } = relShorten(
+      a0,
+      b0,
+      relRadius(nodeById.get(link.source)) + 2,
+      relRadius(nodeById.get(link.target)) + 5,
+    );
+    const geo = relBezier(a, b, i);
+    out += `<path class="rel-link ${link.polarity}${link.ended ? ' is-ended' : ''}" data-edge="${i}" data-source="${esc(link.source)}" data-target="${esc(link.target)}" d="${geo.d}" marker-end="url(#${arrow}-${link.polarity})"><title>${esc(link.edge.source_name)} → ${esc(link.edge.target_name)}${link.label ? ' · ' + esc(link.label) : ''}</title></path>`;
+    // 边多的时候满屏都是同一种关系名，反而看不清结构。
+    // 只在小图里显示边标签；大图靠悬停 tooltip 和右侧详情。
+    if (link.label && links.length <= 10) {
+      out += `<text class="rel-svg-edge" data-edge-label="${i}" x="${geo.lx.toFixed(1)}" y="${(geo.ly - 5).toFixed(1)}" text-anchor="middle">${esc(link.label)}</text>`;
+    }
+  });
+
+  for (const node of nodes) {
+    const point = positions[node.id];
+    if (!point) continue;
+    const radius = relRadius(node);
+    out += `<g class="rel-node ${node.kind}" data-node="${esc(node.id)}" transform="translate(${point.x.toFixed(1)},${point.y.toFixed(1)})">`;
+    out += `<circle class="rel-avatar-bg" r="${radius.toFixed(1)}"></circle>`;
+    if (typeof SILHOUETTE_LIBRARY !== 'undefined') {
+      const silhouette = SILHOUETTE_LIBRARY.pick(
+        culture,
+        node.gender,
+        node.kind === 'self',
+      );
+      out += SILHOUETTE_LIBRARY.use(silhouette, radius * 2, silPrefix);
+    }
+    out += `<text class="rel-svg-node" y="${(radius + 17).toFixed(1)}" text-anchor="middle">${esc(node.name)}</text>`;
+    out += `<title>${esc(node.name)}</title></g>`;
+  }
+
+  if (!links.length) {
+    out += `<text class="rel-svg-empty" x="${width / 2}" y="${height / 2 + 40}" text-anchor="middle">这一章还没有已建立的关系</text>`;
+  }
+  out += '</g></svg>';
+  return out;
+}
+
+/** 节点的位置按「节点集合」缓存：拖过之后切章节不跳回去。 */
+function relPositions(nodes, links) {
+  const view = state.rel.view;
+  const signature = nodes.map((n) => n.id).sort().join('|');
+  if (view.signature !== signature) {
+    view.signature = signature;
+    view.positions = relLayout(
+      nodes,
+      links,
+      REL_VIEW.width,
+      REL_VIEW.height,
+    );
+    view.scale = 1;
+    view.tx = 0;
+    view.ty = 0;
+    view.selected = null;
+  }
+  return view.positions;
+}
+
+function applyRelTransform() {
+  const box = $('#relGraph');
+  const viewport = box && box.querySelector('.rel-viewport');
+  if (!viewport) return;
+  const view = state.rel.view;
+  viewport.setAttribute(
+    'transform',
+    `translate(${view.tx.toFixed(1)},${view.ty.toFixed(1)}) scale(${view.scale.toFixed(3)})`,
+  );
+}
+
+function zoomRelGraph(factor, origin) {
+  const view = state.rel.view;
+  const next = Math.min(3, Math.max(0.5, view.scale * factor));
+  const cx = origin ? origin.x : REL_VIEW.width / 2;
+  const cy = origin ? origin.y : REL_VIEW.height / 2;
+  view.tx = cx - ((cx - view.tx) / view.scale) * next;
+  view.ty = cy - ((cy - view.ty) / view.scale) * next;
+  view.scale = next;
+  applyRelTransform();
+}
+
+/** 交互层：悬停聚焦、点击选中、拖拽节点、拖拽平移。 */
+function attachRelGraph(box, links, nodes, positions, communities = []) {
+  const svg = box.querySelector('svg');
+  if (!svg || typeof svg.createSVGPoint !== 'function') return;
+
+  const nodeEls = new Map();
+  for (const node of nodes) {
+    nodeEls.set(
+      node.id,
+      svg.querySelector(`[data-node=${JSON.stringify(node.id)}]`),
+    );
+  }
+  const linkEls = links.map((_, i) => svg.querySelector(`[data-edge="${i}"]`));
+  const labelEls = links.map((_, i) =>
+    svg.querySelector(`[data-edge-label="${i}"]`),
+  );
+  const hullEls = communities.map((_, i) =>
+    svg.querySelector(`[data-hull="${i}"]`),
+  );
+  const hullLabelEls = communities.map((_, i) =>
+    svg.querySelector(`[data-hull-label="${i}"]`),
+  );
+
+  const updateHull = (gi) => {
+    const group = communities[gi];
+    const path = relHullPath(group.members, positions, 24);
+    if (hullEls[gi] && path) hullEls[gi].setAttribute('d', path);
+    const label = hullLabelEls[gi];
+    if (label) {
+      const points = group.members
+        .map((id) => positions[id])
+        .filter(Boolean);
+      if (points.length) {
+        const cx = points.reduce((sum, p) => sum + p.x, 0) / points.length;
+        const topY = Math.min(...points.map((p) => p.y)) - 38;
+        label.setAttribute('x', cx.toFixed(1));
+        label.setAttribute('y', topY.toFixed(1));
+      }
+    }
+  };
+
+  // 拖拽结束会补发一次 click——用这个标记把它吞掉，避免误选中边。
+  let suppressClick = false;
+
+  const clearFocus = () => {
+    svg.classList.remove('has-focus');
+    for (const el of svg.querySelectorAll('.is-focus')) {
+      el.classList.remove('is-focus');
+    }
+  };
+  const focusNode = (id) => {
+    clearFocus();
+    svg.classList.add('has-focus');
+    for (const [key, el] of nodeEls) {
+      if (el) el.classList.toggle('is-focus', key === id);
+    }
+    links.forEach((link, i) => {
+      const el = linkEls[i];
+      if (el) {
+        el.classList.toggle(
+          'is-focus',
+          link.source === id || link.target === id,
+        );
+      }
+    });
+  };
+  const focusLink = (index) => {
+    clearFocus();
+    svg.classList.add('has-focus');
+    const link = links[index];
+    for (const id of [link.source, link.target]) {
+      const el = nodeEls.get(id);
+      if (el) el.classList.add('is-focus');
+    }
+    if (linkEls[index]) linkEls[index].classList.add('is-focus');
+  };
+  const selectLink = (index) => {
+    state.rel.view.selected = index;
+    linkEls.forEach((el, i) => {
+      if (el) el.classList.toggle('is-selected', i === index);
+    });
+    renderRelationDetail(links[index].edge);
+  };
+
+  for (const [id, el] of nodeEls) {
+    if (!el) continue;
+    el.addEventListener('mouseenter', () => focusNode(id));
+    el.addEventListener('mouseleave', clearFocus);
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (suppressClick) return;
+      const index = links.findIndex(
+        (link) => link.source === id || link.target === id,
+      );
+      if (index >= 0) selectLink(index);
+    });
+  }
+  linkEls.forEach((el, i) => {
+    if (!el) return;
+    el.addEventListener('mouseenter', () => focusLink(i));
+    el.addEventListener('mouseleave', clearFocus);
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (suppressClick) return;
+      selectLink(i);
+    });
+  });
+
+  const radiusById = new Map(nodes.map((n) => [n.id, relRadius(n)]));
+  const moveNode = (id, x, y) => {
+    positions[id] = { x, y };
+    const el = nodeEls.get(id);
+    if (el) el.setAttribute('transform', `translate(${x.toFixed(1)},${y.toFixed(1)})`);
+    links.forEach((link, i) => {
+      if (link.source !== id && link.target !== id) return;
+      const a0 = positions[link.source];
+      const b0 = positions[link.target];
+      if (!a0 || !b0) return;
+      const { a, b } = relShorten(
+        a0,
+        b0,
+        (radiusById.get(link.source) || 16) + 2,
+        (radiusById.get(link.target) || 16) + 5,
+      );
+      const geo = relBezier(a, b, i);
+      if (linkEls[i]) linkEls[i].setAttribute('d', geo.d);
+      if (labelEls[i]) {
+        labelEls[i].setAttribute('x', geo.lx.toFixed(1));
+        labelEls[i].setAttribute('y', (geo.ly - 5).toFixed(1));
+      }
+    });
+    for (let gi = 0; gi < communities.length; gi += 1) {
+      if (communities[gi].members.includes(id)) updateHull(gi);
+    }
+  };
+
+  let mode = null;
+  const toViewBox = (ev) => {
+    const rect = svg.getBoundingClientRect();
+    const kx = REL_VIEW.width / (rect.width || 1);
+    const ky = REL_VIEW.height / (rect.height || 1);
+    return { kx, ky, rect };
+  };
+
+  svg.addEventListener('pointerdown', (ev) => {
+    const target = ev.target;
+    const nodeEl = target.closest ? target.closest('[data-node]') : null;
+    if (nodeEl) {
+      const id = nodeEl.getAttribute('data-node');
+      const start = positions[id] || { x: 0, y: 0 };
+      mode = {
+        drag: id,
+        start,
+        clientX: ev.clientX,
+        clientY: ev.clientY,
+      };
+    } else {
+      mode = {
+        pan: true,
+        clientX: ev.clientX,
+        clientY: ev.clientY,
+        tx: state.rel.view.tx,
+        ty: state.rel.view.ty,
+      };
+    }
+    if (svg.setPointerCapture) svg.setPointerCapture(ev.pointerId);
+    ev.preventDefault();
+  });
+
+  svg.addEventListener('pointermove', (ev) => {
+    if (!mode) return;
+    const { kx, ky } = toViewBox(ev);
+    if (mode.pan) {
+      state.rel.view.tx = mode.tx + (ev.clientX - mode.clientX) * kx;
+      state.rel.view.ty = mode.ty + (ev.clientY - mode.clientY) * ky;
+      mode.moved = true;
+      applyRelTransform();
+      return;
+    }
+    if (!mode.moved
+      && Math.abs(ev.clientX - mode.clientX) < 3
+      && Math.abs(ev.clientY - mode.clientY) < 3) {
+      return;
+    }
+    mode.moved = true;
+    const scale = state.rel.view.scale || 1;
+    moveNode(
+      mode.drag,
+      mode.start.x + ((ev.clientX - mode.clientX) * kx) / scale,
+      mode.start.y + ((ev.clientY - mode.clientY) * ky) / scale,
+    );
+  });
+
+  const stop = (ev) => {
+    if (mode && mode.moved) {
+      suppressClick = true;
+      setTimeout(() => { suppressClick = false; }, 0);
+    }
+    mode = null;
+    if (svg.releasePointerCapture) {
+      try { svg.releasePointerCapture(ev.pointerId); } catch (_) { /* noop */ }
+    }
+  };
+  svg.addEventListener('pointerup', stop);
+  svg.addEventListener('pointercancel', stop);
+}
+
+function renderRelGraph(res, edges) {
+  const box = $('#relGraph');
+  if (!box) return;
+  if (!state.rel.view) {
+    state.rel.view = {
+      scale: 1, tx: 0, ty: 0, positions: {}, signature: '', selected: null,
+    };
+  }
+  const { nodes, links } = relGraphModel(res, edges);
+  const positions = relPositions(nodes, links);
+  const communities = relCommunities(nodes, links);
+  box.innerHTML = relSvg(nodes, links, positions, {
+    title: '人物关系图',
+    culture: cultureOf(state.profileNation, state.profileRole),
+    silPrefix: 'rel-',
+    communities,
+  });
+  attachRelGraph(box, links, nodes, positions, communities);
+  applyRelTransform();
+  renderRelLegend();
+}
+
+function renderRelLegend() {
+  const box = $('#relLegend');
+  if (!box) return;
+  box.innerHTML = '';
+  for (const item of state.options.relation_polarities || []) {
+    const chip = el('span', 'rel-legend-item');
+    chip.appendChild(el('span', 'rel-dot ' + item.key));
+    chip.appendChild(el('span', '', item.label));
+    box.appendChild(chip);
+  }
+  const ended = el('span', 'rel-legend-item');
+  ended.appendChild(el('span', 'rel-legend-dash'));
+  ended.appendChild(el('span', '', '已结束'));
+  box.appendChild(ended);
+}
+
+function renderRelEdges(res, edges) {
+  const box = $('#relEdges');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!edges.length) {
+    box.appendChild(el('p', 'x-muted', '这一章还没有已建立的关系。'));
+    return;
+  }
+  for (const edge of edges) {
+    const row = el('button', 'rel-edge');
+    row.type = 'button';
+    row.appendChild(el('span', 'rel-dot ' + (edge.state.polarity || 'neutral')));
+    const pair = edge.source_name && edge.source_name !== edge.target_name
+      ? `${edge.source_name} → ${edge.target_name}`
+      : edge.target_name;
+    row.appendChild(el('span', 'rel-edge-name', pair));
+    row.appendChild(
+      el('span', 'rel-edge-type', relLabel('relation_types', edge.state.relation_type)),
+    );
+    row.appendChild(el('span', 'rel-edge-since', `第 ${relFirstChapter(edge)} 章起`));
+    row.addEventListener('click', () => renderRelationDetail(edge));
+    box.appendChild(row);
+  }
+}
+
+function renderRelationDetail(edge) {
+  const box = $('#relDetail');
+  if (!box) return;
+  box.innerHTML = '';
+  const st = edge.state || {};
+  // 回溯到第 N 章时，只看第 N 章之前发生过的事——
+  // 不然边详情会提前剧透后面的关系变化。
+  const chapter = state.rel.atChapter || 0;
+  const history = (edge.history || []).filter(
+    (s) => !chapter || s.from_chapter <= chapter,
+  );
+  // 「怎么建立的」看的是**第一次**状态，不是最新状态。
+  const first = history[0] || st;
+
+  const head = el('div', 'rel-detail-head');
+  const title = edge.source_name && edge.source_name !== edge.target_name
+    ? `${edge.source_name} → ${edge.target_name}`
+    : edge.target_name;
+  head.appendChild(el('b', '', title));
+  const tags = [relLabel('relation_types', st.relation_type)];
+  if (st.label) tags.push(st.label);
+  head.appendChild(el('span', 'rel-dim-tags', tags.join(' · ')));
+  box.appendChild(head);
+
+  const meta = el('div', 'rel-detail-meta');
+  meta.textContent =
+    `${edge.material_title || edge.material_id || ''} · 第 ${relFirstChapter(edge)} 章建立`
+    + ` · ${relLabel('relation_bases', first.basis)}`
+    + ` · ${relLabel('relation_polarities', st.polarity)}`;
+  box.appendChild(meta);
+
+  if (first.summary) {
+    box.appendChild(el('p', 'rel-detail-summary', '建立：' + first.summary));
+  }
+  if (st.summary && st.summary !== first.summary) {
+    box.appendChild(el('p', 'rel-detail-summary', '现在：' + st.summary));
+  }
+  if (st.attitude) box.appendChild(el('p', 'side-note', '态度：' + st.attitude));
+
+  for (const ev of st.evidence || []) {
+    const quote = el('div', 'fact-evidence');
+    quote.appendChild(el('span', 'w-q-text', `「${ev.quote}」`));
+    if (ev.source) quote.appendChild(el('span', 'w-q-src', ev.source));
+    box.appendChild(quote);
+  }
+
+  if (history.length) {
+    box.appendChild(el('div', 'flow-substep', '这条关系的变化'));
+    for (const state of history) {
+      const line = el('div', 'rel-history-row');
+      const span = state.until_chapter
+        ? `第 ${state.from_chapter}–${state.until_chapter} 章`
+        : `第 ${state.from_chapter} 章起`;
+      line.appendChild(el('span', 'rel-history-when', span));
+      line.appendChild(
+        el(
+          'span',
+          'rel-history-what',
+          `${relLabel('relation_change_kinds', state.change_kind)}`
+            + (state.summary ? '：' + state.summary : ''),
+        ),
+      );
+      box.appendChild(line);
+    }
+  }
+}
+
+function renderRelWeak(weak) {
+  const box = $('#relWeak');
+  if (!box) return;
+  const list = weak || [];
+  box.innerHTML = '';
+  box.classList.toggle('hidden', !list.length);
+  if (!list.length) return;
+  box.appendChild(el('div', 'flow-substep', '复现不足的关系（不画进主图）'));
+  for (const item of list) {
+    const pair = item.source_name && item.source_name !== item.target_name
+      ? `${item.source_name} → ${item.target_name}`
+      : item.target_name;
+    box.appendChild(
+      el('div', 'rel-weak-row', `${pair}：${item.reason || ''}`),
+    );
+  }
+}
+
+async function runRelationRebuild() {
+  const cid = state.profileId;
+  if (!cid) return;
+  const hint = $('#relHint');
+  if (hint) hint.textContent = '正在重算关系…';
+  try {
+    await api(`/api/library/characters/${cid}/relations/rebuild`, {
+      method: 'POST',
+      body: {},
+    });
+    await loadRelations();
+  } catch (err) {
+    if (hint) hint.textContent = '重算失败：' + err.message;
+  }
+}
+
+function switchProfileTab(name) {
+  for (const btn of $$('#profileTabs .ptab')) {
+    btn.classList.toggle('active', btn.dataset.ptab === name);
+  }
+  for (const key of [
+    'profile',
+    'current-relations',
+    'extract',
+    'merge',
+    'relations',
+  ]) {
+    const panel = $('#ptab-' + key);
+    if (panel) panel.classList.toggle('hidden', key !== name);
+  }
+  const step = {
+    profile: 1,
+    'current-relations': 2,
+    extract: 3,
+    relations: 4,
+    merge: 5,
+  }[name] || 1;
+  setActiveFlowStep(step);
+  // 关系图是**按需取**的：不切到这个 Tab 就不请求。
+  if (name === 'relations') loadRelations();
+}
+
+/** 高亮当前工作流阶段（01 特性 / 02 关系 / 03 提取 / 04 图谱 / 05 合并）。 */
+function setActiveFlowStep(step) {
+  for (const node of $$('#extractFlow .flow-step')) {
+    node.classList.toggle('active', node.dataset.step === String(step));
+  }
 }
 
 function appendScanLine(text) {
@@ -2218,7 +3731,49 @@ async function loadScanDigests(cid) {
     for (const p of profiles) {
       box.appendChild(renderChapterProfile(p));
     }
+    renderTraitSources(profiles);
   } catch (_) { /* 没扫过就没有档案 */ }
+}
+
+/** 逐章列出每条特性（观察项）是在哪些章、从什么原文总结出来的。 */
+function renderTraitSources(profiles) {
+  const box = $('#traitSources');
+  if (!box) return;
+  box.innerHTML = '';
+  const kinds = (state.options && state.options.chapter_observation_kinds) || [];
+  const kindLabel = (k) => (kinds.find((x) => x.key === k) || {}).label || k;
+
+  const traits = new Map();
+  for (const p of profiles || []) {
+    for (const o of p.observations || []) {
+      const key = `${o.kind}|${o.title}`;
+      if (!traits.has(key)) traits.set(key, { kind: o.kind, title: o.title, rows: [] });
+      traits.get(key).rows.push({
+        chapter: p.chapter_no,
+        detail: o.detail || '',
+        quote: o.quote || '',
+      });
+    }
+  }
+  if (!traits.size) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  box.appendChild(el('div', 'scan-dim-title', `特性来源（${traits.size} 项）`));
+  box.appendChild(el('p', 'scan-note',
+    '同一条特性在多章复现后才会进入人物要素；这里列出它每一章的原始依据，可逐条核对。'));
+  for (const t of traits.values()) {
+    const row = el('div', 'trait-source');
+    const head = el('div', 'trait-source-head', `${kindLabel(t.kind)} · ${t.title}`);
+    head.appendChild(el('span', 'trait-source-count', `${t.rows.length} 章`));
+    row.appendChild(head);
+    for (const r of t.rows.slice(0, 10)) {
+      const text = `第 ${r.chapter} 章：${r.detail}${r.quote ? `（「${r.quote}」）` : ''}`;
+      row.appendChild(el('div', 'trait-source-line', text));
+    }
+    if (t.rows.length > 10) {
+      row.appendChild(el('div', 'trait-source-more', `另有 ${t.rows.length - 10} 章，未展开`));
+    }
+    box.appendChild(row);
+  }
 }
 
 /** 渲染一章的档案（章节优先链路）。 */
@@ -2284,8 +3839,16 @@ async function clearScan() {
     $('#scanCoverage').innerHTML = '';
     $('#scanProgress').classList.add('hidden');
     $('#scanProgress').innerHTML = '';
+    closeScanStream();
+    state.scanJobId = null;
+    state.scanChapterTotal = 0;
+    state.scanChapterDone = 0;
+    const next = $('#scanNextStep');
+    if (next) next.classList.add('hidden');
     state.scanStatus = '已清空';
     $('#scanHint').textContent = state.scanStatus;
+    $('#btnStartScan').disabled = false;
+    $('#btnStartScan').textContent = '开始深度扫描';
     await openProfile(cid);
   } catch (err) {
     $('#scanHint').textContent = '清空失败：' + err.message;

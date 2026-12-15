@@ -215,9 +215,12 @@ def create_app(application: Application | None = None, api_key: str = DEFAULT_AP
         """「添加人物」详情页：条目 + 作品 + 抽取结果 + 预览人设卡。"""
         key_of(x_api_key)
         try:
-            return application.ingestion.detail(character_id)
+            data = application.ingestion.detail(character_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        # 关系图谱：只给「有哪些书 + 各几条边」，图本身按需单独取。
+        data["relation_works"] = application.relations.works(character_id)
+        return data
 
     @api.delete("/api/library/characters/{character_id}")
     async def library_delete(
@@ -664,11 +667,66 @@ def create_app(application: Application | None = None, api_key: str = DEFAULT_AP
         profiles = application.chapter_profile_store.delete_profiles(
             character_id, material_id=material_id
         )
+        if material_id:
+            application.relation_store.delete_material(material_id)
+        else:
+            application.relation_store.delete_character(character_id)
         return {
             "deleted_events": removed,
             "deleted_profiles": profiles,
             "character_id": character_id,
         }
+
+    # ── 人物关系图谱 ──────────────────────────
+    @api.get("/api/library/characters/{character_id}/relations")
+    async def library_relations(
+        character_id: str,
+        material_id: str | None = Query(None),
+        at_chapter: int = Query(0),
+        x_api_key: str | None = Header(None),
+    ) -> dict[str, Any]:
+        """某一章时点的关系图快照。
+
+        ``at_chapter`` 为空 / 0 表示书末（最新状态）。
+        拖动时间轴就是在换这个参数——不需要重放历史。
+        """
+        key_of(x_api_key)
+        try:
+            return application.relations.graph(
+                character_id, material_id=material_id, at_chapter=at_chapter
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api.get("/api/library/characters/{character_id}/relations/history")
+    async def library_relation_history(
+        character_id: str,
+        material_id: str = Query(...),
+        target_name: str = Query(...),
+        x_api_key: str | None = Header(None),
+    ) -> dict[str, Any]:
+        """一条关系的完整历史（边详情用）。"""
+        key_of(x_api_key)
+        try:
+            return application.relations.history(
+                character_id, material_id, target_name
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api.post("/api/library/characters/{character_id}/relations/rebuild")
+    async def library_relations_rebuild(
+        character_id: str,
+        body: dict[str, Any] | None = None,
+        x_api_key: str | None = Header(None),
+    ) -> dict[str, Any]:
+        """只重算关系状态（纯规则，秒级），不调模型、不重扫。"""
+        key_of(x_api_key)
+        material_id = (body or {}).get("material_id") or None
+        try:
+            return application.relations.rebuild(character_id, material_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     # ── 资料管理：上传书籍 / 列表 / 详情 / 关联 ────
     @api.get("/api/materials")

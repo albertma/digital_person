@@ -16,6 +16,7 @@ from digital_person.core.integration.scenario import ScenarioCatalogService
 from digital_person.core.integration.chapter_profile import (
     ChapterProfileService,
 )
+from digital_person.core.integration.relations import RelationGraphService
 from digital_person.core.integration.scan import CharacterScanService
 from digital_person.core.integration.story import StoryImprovisationService
 
@@ -31,6 +32,7 @@ __all__ = [
     "InteractionService",
     "ParticipationService",
     "RealtimeStreamService",
+    "RelationGraphService",
     "ReviewConsoleService",
     "ScenarioCatalogService",
     "SessionOrchestrationService",

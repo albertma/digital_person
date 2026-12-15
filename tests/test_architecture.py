@@ -37,6 +37,7 @@ FS_MODULES = {
     "database": "FS-15",
     "scan_store": "FS-16",
     "chapter_profile_store": "FS-17",
+    "relation_store": "FS-18",
 }
 
 BU_MODULES = {
@@ -54,6 +55,7 @@ BU_MODULES = {
     "story_scenario": "BU-12",
     "character_library": "BU-13",
     "chapter_profile": "BU-17",
+    "relation_graph": "BU-18",
 }
 
 LAYERS = [("fs", FS_MODULES), ("bu", BU_MODULES)]

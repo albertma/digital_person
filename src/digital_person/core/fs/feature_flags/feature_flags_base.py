@@ -6,8 +6,17 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, field
 from typing import Any
+
+
+def _env_int(name: str, default: int) -> int:
+    """读整数环境变量；非法值退回默认。"""
+    try:
+        return max(1, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
 
 
 @dataclass
@@ -34,7 +43,17 @@ class AppConfig:
     #:
     #: 各章互不依赖，理论上可以全并发；但 coding 套餐并发额度低，
     #: 429 会滚成雪崩（实测踩过）。所以必须有上限。
-    scan_concurrency: int = 3
+    scan_concurrency: int = field(
+        default_factory=lambda: _env_int("DIGITAL_PERSON_SCAN_CONCURRENCY", 3)
+    )
+    #: 每章最多补写几类观察项（模型漏掉的类）。
+    #:
+    #: 旧逻辑是「空一类补一类」，一章最多补 9 次——
+    #: 实际模型经常整类留空（这一章确实没有），补写全落空，
+    #: 却把一章的调用数翻了好几倍。默认最多补 2 类。
+    scan_kind_retry_limit: int = field(
+        default_factory=lambda: _env_int("DIGITAL_PERSON_SCAN_KIND_RETRY", 2)
+    )
 
 
 class FeatureFlagsBase(ABC):

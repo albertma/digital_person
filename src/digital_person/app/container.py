@@ -45,6 +45,12 @@ from digital_person.core.fs.chapter_profile_store import (
     SCAN_PROFILE_TABLES,
     chapter_profile_migrations,
 )
+from digital_person.core.fs.relation_store import (
+    RELATION_TABLES,
+    RelationRepo,
+    RelationStore,
+    relation_migrations,
+)
 from digital_person.core.fs.scan_store import (
     SCAN_TABLES,
     ScanRepo,
@@ -67,6 +73,7 @@ from digital_person.core.integration import (
     RealtimeStreamService,
     ReviewConsoleService,
     OptionsService,
+    RelationGraphService,
     ScenarioCatalogService,
     SessionOrchestrationService,
     StoryImprovisationService,
@@ -87,6 +94,7 @@ class Application:
     material_store: MaterialStore
     scan_store: ScanStore
     chapter_profile_store: ChapterProfileStore
+    relation_store: RelationStore
     materials: MaterialLibraryService
     vectors: VectorService
     memory: MemoryService
@@ -123,6 +131,7 @@ class Application:
     material_service: MaterialManagementService
     scan: CharacterScanService
     chapter_profile: ChapterProfileService
+    relations: RelationGraphService
     pipeline: DistillationPipeline
     participation: ParticipationService
     realtime: RealtimeStreamService
@@ -152,17 +161,23 @@ def build_application(
     database.register_models(CARD_TABLES)
     database.register_models(SCAN_TABLES)
     database.register_models(SCAN_PROFILE_TABLES)
+    database.register_models(RELATION_TABLES)
     database.register_repo("material", lambda: MaterialRepo(database.connection))
     database.register_repo("card", lambda: CharacterCardRepo(database.connection))
     database.register_repo("scan", lambda: ScanRepo(database.connection))
     database.register_repo(
         "chapter_profile", lambda: ChapterProfileRepo(database.connection)
     )
+    database.register_repo(
+        "relation", lambda: RelationRepo(database.connection)
+    )
     for migration in material_migrations():
         database.register_migration(migration)
     for migration in scan_migrations():
         database.register_migration(migration)
     for migration in chapter_profile_migrations():
+        database.register_migration(migration)
+    for migration in relation_migrations():
         database.register_migration(migration)
     database.initialize()
 
@@ -172,6 +187,7 @@ def build_application(
     chapter_profile_store = ChapterProfileStore(
         database.repo("chapter_profile")
     )
+    relation_store = RelationStore(database.repo("relation"))
     # 资料管理：落盘副本目录与数据库同源
     materials = MaterialLibraryService(
         material_store, storage_dir=material_storage_dir(config.db_path)
@@ -256,7 +272,22 @@ def build_application(
     catalog = ScenarioCatalogService(scenarios, beats)
     options = OptionsService()
     profiles = CharacterProfileService(cards)
-    ingestion = CharacterIngestionService(library, cards, scan_store=scan_store)
+    relations = RelationGraphService(
+        relation_store,
+        material_store,
+        chapter_profile_store,
+        character_exists=lambda cid: (
+            material_store.get_character(cid) is not None
+            or cards.get(cid) is not None
+        ),
+    )
+    ingestion = CharacterIngestionService(
+        library,
+        cards,
+        scan_store=scan_store,
+        relation_store=relation_store,
+        relation_service=relations,
+    )
     api = APIGateway(interaction, story, pipeline, identity, participation)
 
     return Application(
@@ -269,6 +300,7 @@ def build_application(
         material_store=material_store,
         scan_store=scan_store,
         chapter_profile_store=chapter_profile_store,
+        relation_store=relation_store,
         materials=materials,
         vectors=vectors,
         memory=memory,
@@ -306,7 +338,11 @@ def build_application(
             material_store,
             structured,
             concurrency=config.scan_concurrency,
+            relation_store=relation_store,
+            relation_service=relations,
+            kind_retry_limit=config.scan_kind_retry_limit,
         ),
+        relations=relations,
         pipeline=pipeline,
         participation=participation,
         realtime=realtime,

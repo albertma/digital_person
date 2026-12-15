@@ -80,6 +80,17 @@ def test_minimax_does_not_send_thinking_field(monkeypatch):
     assert settings.thinking == "auto"
 
 
+def test_zhipu_uses_low_thinking_level(monkeypatch):
+    """GLM-5.x 始终思考：禁用思考会 400（code 1210），必须走 low 档。"""
+    _clear(monkeypatch)
+    monkeypatch.setenv("ZHIPU_API_KEY", "sk-zp")
+
+    settings = detect_model_settings()
+    assert settings is not None
+    assert settings.provider_name == "zhipu"
+    assert settings.thinking == "low"
+
+
 def test_llm_provider_env_forces_minimax_over_deepseek(monkeypatch):
     """开发机常同时配好几把钥匙——LLM_PROVIDER 决定用哪一家。"""
     _clear(monkeypatch)

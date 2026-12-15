@@ -136,6 +136,9 @@
 | `core/fs/chapter_profile_store/` | **FS-17** | FS | 章级档案与观察项的存储 |
 | `core/bu/chapter_profile/` | **BU-17** | BU | 章级抽取、校验、跨章聚合 |
 | `core/integration/chapter_profile.py` | **IS-14** | IS | 编排、进度、落事实 |
+| `core/fs/relation_store/` | **FS-18** | FS | 章级关系观察与关系状态区间 |
+| `core/bu/relation_graph/` | **BU-18** | BU | 关系状态聚合（门槛由代码判定） |
+| `core/integration/relations.py` | **IS-15** | IS | 图快照 / 历史 / 重建 |
 
 **复用不重写**：
 
@@ -174,6 +177,9 @@
    │ values[]                     │    │
    │ worldview[]                  │    │
    │ life_philosophy[]            │    │
+   │ strengths[]                  │    │
+   │ weaknesses[]                 │    │
+   │ relations[]                  │    │
    └──────────────┬───────────────┘    │
                   │                     │
                   ▼                     │
@@ -277,15 +283,25 @@ CREATE INDEX IF NOT EXISTS idx_obs_chapter
 
 | kind | 含义 | 聚合后落到 `material_facts.category` |
 |---|---|---|
+| `trait` | 性格特质 | `trait` |
 | `speech_habit` | 语言习惯 | `speech_habit` |
 | `thinking_pattern` | 思考方式 | `thinking_habit` |
-| `behavior_habit` | 行为习惯 | `trait` |
+| `behavior_habit` | 行为习惯 | `behavior_habit` |
 | `value` | 价值观 | `values` |
 | `worldview` | 世界观 | `worldview` |
 | `life_philosophy` | 人生观 | `life_philosophy` |
+| `strength` | 长处 | `strength` |
+| `weakness` | 短处 | `weakness` |
 
 > **`kind` 必须是枚举**：自由文本会让「价值观」和「人生观」在聚合时被混成一组，
 > 而这两个正是最需要区分的维度。
+
+**关系不是观察项**：``ChapterProfile.relations`` 是另一套结构
+（``RelationObservation``：对方 + 关系类型 + 变化 + 起因 + 引文），
+因为关系是**两个人之间**的、还带方向。
+它同样是章级抽取的产物，落 ``chapter_relations``，
+由 BU-18 聚合成 ``character_relations`` 的状态区间，
+详见《[人物关系图谱](./character-relationship-graph.md)》。
 
 #### `observation_id` 的幂等设计
 
@@ -422,15 +438,18 @@ class ObservationKind(str, Enum):
     SPEECH_HABIT = "speech_habit"
     THINKING_PATTERN = "thinking_pattern"
     BEHAVIOR_HABIT = "behavior_habit"
+    TRAIT = "trait"
     VALUE = "value"
     WORLDVIEW = "worldview"
     LIFE_PHILOSOPHY = "life_philosophy"
+    STRENGTH = "strength"
+    WEAKNESS = "weakness"
 
 
 class ChapterObservation(BaseModel):
     """章级的一条观察。
 
-    六个 kind 共享同一套结构 → 校验、聚合、展示逻辑全部复用。
+    九个 kind 共享同一套结构 → 校验、聚合、展示逻辑全部复用。
     """
     kind: ObservationKind
     title: str
@@ -611,12 +630,15 @@ class ProfileAggregator(ProfileAggregatorBase):
     #: 三观类门槛为 1：一条「证据先于结论」本身就是一条主张，
     #: 但要标注复现章数，让人能判断它稳不稳。
     RECUR_THRESHOLD = {
+        "trait": 2,
         "speech_habit": 2,
         "thinking_pattern": 2,
         "behavior_habit": 2,
         "value": 1,
         "worldview": 1,
         "life_philosophy": 1,
+        "strength": 2,
+        "weakness": 2,
     }
 
     def aggregate(self, character_id, material_id, profiles) -> dict[str, list[dict]]:
@@ -799,11 +821,24 @@ CHAPTER_PROMPT = """请整理「{name}」在第 {chapter_no} 章（{chapter_titl
   · 人生观：他怎么对待时间、耐心、挫折、命运与自身
   每条要有**原话依据**，并说清这条原则在**哪件事上**体现过。
 
+七、**长处**（strengths）：确实在故事里用出来过的本事与优点，要举得出事例。
+八、**短处**（weaknesses）：确实造成过后果的弱点、盲区或倾向，不为凑数编造。
+九、**人物关系**（relations，最多 12 条）：这一章**出现的人物之间**
+   存在或发生变化的关系（不限主人公）。
+   · 既有关系也要写：亲属 / 雇佣 / 旧识 / 共同秘密 → change_kind=sustained；
+   · 关系变化 → formed / strengthened / strained / broken / restored；
+   · 只是同框、没有任何关系信息 → 不写。
+   每条带 source / target / relation_type / basis / summary / quote；
+   source 缺省为视角人物。群像章节要把每一对明确关系都写出来。
+十、**性格**（traits）：从故事线 + 语言 + 行为里归纳稳定特质
+   （「冷静克制」「重情重义」），写成特质名，不写动作、不写三观。
+
 【输出】
 {{"story_line": "...", "turning_point": "...",
 "speech_habits": [{{"title": "...", "detail": "...", "quote": "..."}}],
 "thinking_patterns": [...], "behavior_habits": [...],
-"values": [...], "worldview": [...], "life_philosophy": [...]}}"""
+"values": [...], "worldview": [...], "life_philosophy": [...],
+"traits": [...], "strengths": [...], "weaknesses": [...]}}"""
 ```
 
 ### 6.3 为什么要「先读故事线，再找习惯」
@@ -830,6 +865,7 @@ CHAPTER_PROMPT = """请整理「{name}」在第 {chapter_no} 章（{chapter_titl
 
 | 关 | 位置 | 检查 | 不通过怎么办 |
 |---|---|---|---|
+| 0 | 校验器（关系） | 两端必须像**人名**（拦车厢号 / 地名 / 国家 / 泛称） | 整条丢弃 |
 | 1 | 抽取器 | `story_line` 非空 | 整章判失败（记 `failed`） |
 | 2 | 校验器 | 引文**逐字**出现在本章原文 | 丢掉引文，条目保留 |
 | 3 | 校验器 | 引文**归属**：确证是别人说的 | 丢掉引文，条目保留 |
@@ -869,6 +905,9 @@ CHAPTER_PROMPT = """请整理「{name}」在第 {chapter_no} 章（{chapter_titl
 | `value` | ≥1 | 一条「证据先于结论」本身就是一条主张 |
 | `worldview` | ≥1 | 同上 |
 | `life_philosophy` | ≥1 | 同上 |
+| `strength` | **≥2 章** | 只在两章以上复现才算稳定长处 |
+| `weakness` | **≥2 章** | 同上 |
+| 起因是亲属 / 雇佣 / 共同秘密 / 和解的关系 | ≥1 | 结构性事实，一章明确交代就成立（揭底章常见） |
 
 > 门槛 2 与现有 `trait` 的「≥2 个不同场景」语义一致，
 > 但**单位从场景升级为章**——更符合「稳定特质」的直觉，
@@ -940,7 +979,7 @@ def normalize_title(title: str) -> str:
 |---|---|---|
 | 正式事实（习惯三类） | **0 条** | speech 13 / thinking 21 / trait 11 |
 | 弱区条目 | 369 | 267 |
-| 归并调用 | — | 6 次（每 kind 1 次） |
+| 归并调用 | — | 8 次（每 kind 1 次） |
 
 ### 8.3.6 引文补抄（Stage ③.6，实测踩坑后新增）
 
@@ -1010,6 +1049,17 @@ profile_throughline → card.profile.throughlines
 - **「添加人物」页资料库抽取面板**（`apply_extracted_to_card`，**不调模型**）：
   所见即所得写入；总纲整段替换，主线条目按名 upsert。
 
+**人物故事线**：同一批逐章档案还会另外写一组
+`profile_throughline` 事实——只讲**这个人**按章节顺序做了什么、
+遇到什么、作出什么决定（章号写进 detail 的「（第 X、Y 章）」标注，
+保存进人物卡后落在 `Throughline.chapters`）。
+它与「全书梗概」的区别：梗概讲整本书，故事线只讲这个人。
+
+**全书梗概**：章节档案里的 `story_line` / `turning_point` 还会在最后
+按**章节顺序**汇总成一段几百字的全书梗概，落在 `story_synopsis`
+（`source_kind='scan'`），与资料库通道抽出的梗概同构。
+它按 `(人物, 资料, 内容哈希)` 缓存；重扫不重复调用模型。
+
 **引文不可编造**：每章的「关键时刻」携带该章已校验的逐字引文，
 总纲合成器按「引文必须是事件原文的子串」回填证据；
 编出来的引文过不了这一关。
@@ -1046,12 +1096,15 @@ profile_throughline → card.profile.throughlines
 
 ```python
 KIND_TO_CATEGORY = {
+    "trait": "trait",
     "speech_habit": "speech_habit",
     "thinking_pattern": "thinking_habit",
-    "behavior_habit": "trait",
+    "behavior_habit": "behavior_habit",
     "value": "values",
     "worldview": "worldview",
     "life_philosophy": "life_philosophy",
+    "strength": "strength",
+    "weakness": "weakness",
 }
 ```
 
@@ -1144,9 +1197,11 @@ KIND_TO_CATEGORY = {
 | **章级抽取** | 32 | **32**（但产出全部维度） | 0 |
 | 拼接故事线 | 0（规则） | 0 | — |
 | **全局归纳** | **8** | **0**（聚合是规则） | **−8** |
-| **标题归并** | 0 | **6**（每 kind 1 次，Stage ③.5） | **+6** |
+| **标题归并** | 0 | **≤9**（每 kind 1 次，已并发） | **+9** |
+| **引文补抄** | 0 | **≤32**（有缺引文的章才调） | **+≤32** |
+| 全书梗概 / 人物故事线 | 0 | 2 | +2 |
 | 人物总纲 | 1 | 1 | 0 |
-| **合计 LLM 调用** | **58** | **39** | **−33%** |
+| **合计 LLM 调用** | **58** | **≈44（无补抄）/ ≈76（每章都补抄）** | 见下 |
 
 **时间**（glm-5.3，thinking 关闭）：
 
@@ -1156,8 +1211,12 @@ KIND_TO_CATEGORY = {
 | 预估耗时 | 932 s（实测） | **~350 s**（预估） |
 
 > 并行是新增的：现有链路的事件→摘要→归纳有严格依赖，只能串行；
-> 新链路的各章**互不依赖**。
+> 新链路的各章**互不依赖**，标题归并也已改成小并发窗口。
 > 但并发上限必须可配——coding 套餐并发额度低，429 会滚成雪崩。
+>
+> 每章“补齐缺失维度”的补写次数有上限（默认 2 类）：
+> 旧逻辑是一章空 9 类就补 9 次，实测大量补写落在「这一章确实没有」上，
+> 白白把调用数翻几倍。
 
 **Token**：新设计每章的输入是「本章原文 + 已确认台词」，
 比现有「事件清单」大，但省掉了事件抽取那一轮的输出。

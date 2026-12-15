@@ -38,6 +38,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import BaseModel, Field
+
 from digital_person.contracts.chapter_profile import (
     KIND_LABELS,
     ChapterProfile,
@@ -214,3 +216,120 @@ class ChapterOverviewBuilder:
                     )
                 )
         return moments
+
+
+class _BookSynopsis(BaseModel):
+    """全书梗概——按章节顺序写成一段连贯的文字。"""
+
+    synopsis: str = Field(default="", description="300~500 字的全书梗概")
+    key_points: list[str] = Field(
+        default_factory=list, description="几个关键节点（按故事顺序）"
+    )
+
+
+class BookSynopsisBuilder:
+    """把逐章故事脉络汇总成全书梗概（Stage Ⅳ 的姊妹步骤）。
+
+    章节档案里已有每章的 `story_line` / `turning_point`；
+    这里只做一件事：按**书籍章节顺序**把它们写成几百字的梗概，
+    不跳过章节、不倒叙、不添加材料里没有的情节。
+    """
+
+    def __init__(self, structured: StructuredOutputServiceBase) -> None:
+        self.structured = structured
+
+    async def build(
+        self, title: str, profiles: list[ChapterProfile]
+    ) -> _BookSynopsis:
+        blocks: list[str] = []
+        for profile in sorted(profiles, key=lambda p: p.chapter_no):
+            parts = [f"第 {profile.chapter_no} 章 {profile.chapter_title}"]
+            if profile.story_line:
+                parts.append(f"故事脉络：{profile.story_line}")
+            if profile.turning_point:
+                parts.append(f"落点：{profile.turning_point}")
+            blocks.append("\n".join(parts))
+
+        if not blocks:
+            return _BookSynopsis()
+
+        prompt = (
+            f"下面是《{title}》按**书籍章节顺序**排列的逐章故事脉络与落点。\n"
+            f"请写一段 300~500 字的**全书梗概**，概括起因、经过、高潮与结局。\n"
+            f"铁律：\n"
+            f"1. **严格按章节顺序**叙述，不倒叙、不跳章、不合并章节。\n"
+            f"2. 只用下面材料里出现过的信息，不要补充原著里没有的情节。\n"
+            f"3. 写成连贯的一段话，不要列条目、不要写「第 X 章」这类标签。\n"
+            f"4. `key_points` 给 3~5 个按顺序排列的关键节点。\n\n"
+            + "\n\n".join(blocks)
+        )
+        return await self.structured.generate(
+            _BookSynopsis,
+            prompt=prompt,
+            system="【角色：全书梗概】",
+            temperature=0.2,
+            strict=False,
+        )
+
+
+class _StorylineItem(BaseModel):
+    """一条按章节顺序排列的人物故事线。"""
+
+    title: str = Field(default="", description="故事线标题")
+    chain: str = Field(
+        default="", description="按章节顺序叙述的人物行动 / 遭遇 / 决定"
+    )
+    chapters: list[int] = Field(
+        default_factory=list, description="这条线涉及哪些章（按书中顺序）"
+    )
+
+
+class _CharacterStoryline(BaseModel):
+    storylines: list[_StorylineItem] = Field(default_factory=list)
+
+
+class CharacterStorylineBuilder:
+    """把逐章档案写成「人物故事线」——与全书梗概、性格结论并列的第三层。
+
+    与 ``ProfileSynthesizer`` 的行事主线不同，这里强调**章节顺序**：
+    人物在第 1 章做了什么、在第 5 章因此遇到什么、在第 12 章如何收束。
+    """
+
+    def __init__(self, structured: StructuredOutputServiceBase) -> None:
+        self.structured = structured
+
+    async def build(
+        self, name: str, profiles: list[ChapterProfile]
+    ) -> list[_StorylineItem]:
+        blocks: list[str] = []
+        for profile in sorted(profiles, key=lambda p: p.chapter_no):
+            parts = [f"第 {profile.chapter_no} 章 {profile.chapter_title}"]
+            if profile.story_line:
+                parts.append(f"这一章发生的事：{profile.story_line}")
+            if profile.turning_point:
+                parts.append(f"对人物的转折：{profile.turning_point}")
+            blocks.append("\n".join(parts))
+        if not blocks:
+            return []
+
+        prompt = (
+            f"下面是《{name}》按书籍章节顺序排列的逐章档案。\n"
+            f"请写出**{name}这条人物的故事线**：3~5 条，每条只讲这个人"
+            "在这一段里做了什么、遇到什么、作出什么决定。\n"
+            "铁律：\n"
+            "1. **严格按章节顺序**叙述，不倒叙、不跳章；"
+            "每条的 `chapters` 按升序填写实际依据的章号。\n"
+            "2. 只写这个人**相关的**内容，不要写成整本书的梗概。\n"
+            "3. `chain` 用「先……随后……于是……」的顺序叙述，"
+            "不要写成性格标签或抽象评价。\n"
+            "4. 只用材料里出现的信息，不要编造。\n\n"
+            + "\n\n".join(blocks)
+        )
+        result = await self.structured.generate(
+            _CharacterStoryline,
+            prompt=prompt,
+            system="【角色：人物故事线】",
+            temperature=0.2,
+            strict=False,
+        )
+        return [item for item in result.storylines if item.title and item.chain]

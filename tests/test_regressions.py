@@ -263,6 +263,25 @@ def test_demo_entrypoint_is_sync():
     assert 'digital-person-demo = "digital_person.demo.main:main"' not in pyproject
 
 
+def test_real_application_never_falls_back_to_mock_or_seeds_cards():
+    """生产入口不回退 Mock、不用 fixture 覆盖数据库里的人物卡。"""
+    import inspect
+
+    from digital_person.app import real
+
+    src = inspect.getsource(real.build_real_application)
+    assert "seed_cards(app)" not in src, "启动时不能把示例卡写回数据库"
+    assert "raise RuntimeError" in src, "没有模型配置时应直接报错"
+
+
+def test_real_application_requires_model_settings(monkeypatch):
+    from digital_person.app import real
+
+    monkeypatch.setattr(real, "detect_model_settings", lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match="API Key"):
+        real.build_real_application()
+
+
 def test_benchmark_offline_seeds_cards():
     """`benchmark --offline` 必须装载示例人物卡。
 
@@ -367,6 +386,30 @@ def test_openai_compat_sends_thinking_disabled_by_default():
         metadata={"thinking": "乱填"},
     )
     assert provider._thinking_mode(req3) == "disabled"
+
+
+def test_openai_compat_supports_thinking_levels():
+    """智谱 GLM-5.x 必须能下发 low / high / max（不能只发 enabled/disabled）。"""
+    from digital_person.app.providers.openai_compat import OpenAICompatProvider
+    from digital_person.core.fs.llm_gateway.llm_gateway_base import (
+        LLMMessage,
+        LLMRequest,
+    )
+
+    provider = OpenAICompatProvider(thinking="low")
+    req = LLMRequest(messages=[LLMMessage(role="user", content="x")])
+    assert provider._thinking_mode(req) == "low"
+    # GLM-5.x 的参数形状是 {"level": "low"}，不是 {"type": "low"}
+    assert provider._thinking_payload("low") == {"level": "low"}
+    assert provider._thinking_payload("disabled") == {"type": "disabled"}
+
+
+def test_openai_compat_strips_inline_think_tags():
+    """MiniMax-M2.7 会把 <think> 拼进 content，结构化解析前必须剥掉。"""
+    from digital_person.app.providers.openai_compat import OpenAICompatProvider
+
+    text = '<think>先想想。</think>\n{"name": "波洛"}'
+    assert OpenAICompatProvider._strip_think(text) == '{"name": "波洛"}'
 
 
 def test_openai_compat_backs_off_longer_on_rate_limit():

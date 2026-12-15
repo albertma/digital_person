@@ -19,12 +19,12 @@ from __future__ import annotations
 #: 提示词版本。改动任何提示词都要 +1。
 #:
 #: 2026-12：章节优先链路的第一版（chapter-v1）。
-PROMPT_VERSION = "chapter-v2"
+PROMPT_VERSION = "chapter-v7"
 
 #: 算法版本。改动**校验/归属规则**（而不只是提示词）也要 +1。
 #:
 #: 2026-12：章节优先链路的第一版（chapter-algo-v1）。
-ALGORITHM_VERSION = "chapter-algo-v2"
+ALGORITHM_VERSION = "chapter-algo-v7"
 
 
 #: Stage ③ —— 章级人物档案（每章一次调用）。
@@ -44,7 +44,7 @@ CHAPTER_SYSTEM = """【角色：章节人物档案整理】
    「他重视证据」不是三观；
    「他宁可让案子悬着，也不肯把未证实的推论写进结论」才是——
    因为后者有行为、有代价、有取舍。
-6. **每条观察项（语言/思考/行为/三观）都必须给 quote**：
+6. **每条观察项（性格/语言/思考/行为/三观/长处/短处）都必须给 quote**：
    从本章原文**逐字摘抄**一段最能体现它的文字——
    台词或叙述文字均可（叙述如「波洛把插销拉出来，再拉拉门」
    可以佐证行为习惯）。
@@ -98,14 +98,79 @@ CHAPTER_PROMPT = """请整理「{name}」在第 {chapter_no} 章（{chapter_titl
   ※ 如果这一章真的没有体现某一面，就**不要写**——
   写不出来比写错好，系统会靠跨章复现来补齐。
 
+七、**长处**（strengths，最多 {max_items} 条）
+  他确实具备、并且**在故事里真的用出来过**的本事或优点：
+  擅长的本领、过硬的能力、可靠的长处。
+  写「观察入微」要能举出他观察到什么；
+  不要写泛泛的夸奖（「他很优秀」「他很厉害」）。
+  每条给一段体现它的原文（台词或叙述均可）。
+
+八、**短处**（weaknesses，最多 {max_items} 条）
+  他确实存在的局限：明显的弱点、盲区、陋习、会把事情搞砸的倾向。
+  要写在故事里**造成过实际后果**的短处，不是为平衡而编出来的缺点。
+  ※ 这一章没体现就留空数组，不要凑数。
+
+九、**人物关系**（relations，最多 {max_relations} 条）
+  这一章里，**出现的人物之间**存在或发生变化的关系——**不限主人公**。
+
+  · **既有关系也要写**：本章明确交代的亲属、雇佣、旧识、共同秘密、
+    共同仇怨。这类关系 change_kind 写 sustained（它不是这一章的新变化，
+    但它是这一章明确说出的事实）。
+  · **关系发生变化**才写 formed / strengthened / strained / broken / restored。
+  · 只是同框出现、没有任何关系信息 → 不写。
+
+  群像章节（比如一群人同处一个封闭场景）里，把**每一对**有明确关系的人
+  都写出来，不要只写主人公和别人的关系。
+
+  例：
+  · 她说死者是她的儿子 → source=她，target=死者，relation_type=kinship，
+    basis=kinship，change_kind=sustained
+  · 两人是旧识 → relation_type=acquaintance，basis=first_meeting
+  · 他们都受过同一家的恩惠 → basis=shared_secret / favor
+
+  每条给：
+  · source：关系的这一端（谁）。必须是本章原文里出现过的称呼；
+      不写这一项时默认是「{name}」。
+  · target：另一端，同样是原文里的称呼（照原文写，不要换成昵称）
+  · relation_type：从固定清单里选一个
+      kinship / friend / colleague / superior / subordinate / patron /
+      mentor / rival / adversary / enemy / romantic / acquaintance / other
+  · change_kind：formed（初次建立）/ strengthened（加深）/ strained（裂痕）/
+      broken（破裂）/ restored（修复）/ sustained（只是再次出现）
+  · basis：怎么变成这样的
+      first_meeting / kinship / employment / favor / conflict /
+      betrayal / shared_secret / reconciliation / other
+  · polarity：positive / neutral / negative
+  · summary：一句话说清发生了什么
+  · quote：逐字原文（必须能在本章原文里原样找到）
+
+  ※ 区分「关系事实」和「关系变化」：
+    「他是死者的儿子」是事实（sustained）；
+    「他把备用枪交给华生」是变化（formed/strengthened），有动作、有代价。
+  ※ 这一章确实没有任何关系信息就留空数组；不要为了凑数写「同框」。
+  ※ 输出时**先写 relations**，再写其它维度——它最容易在长输出里被截断。
+
+十、**性格**（traits，最多 {max_items} 条）
+  从故事线 + 语言习惯 + 行为习惯里归纳**稳定的性格特质**：
+  他反复表现出来的性情、气质、待人态度。
+  写成**特质名**（「冷静克制」「重情重义」「多疑」），
+  不要写成动作（动作属于行为习惯），也不要写成价值观（三观另有一栏）。
+  每条给一段能体现它的原文（台词或叙述均可）。
+
 【输出】
 {{"story_line": "...", "turning_point": "...",
+"relations": [{{"source": "...", "target": "...", "relation_type": "...",
+  "label": "...", "change_kind": "...", "basis": "...",
+  "polarity": "...", "summary": "...", "quote": "..."}}],
+"traits": [{{"title": "...", "detail": "...", "quote": "..."}}],
 "speech_habits": [{{"title": "...", "detail": "...", "quote": "..."}}],
 "thinking_patterns": [{{"title": "...", "detail": "...", "quote": "..."}}],
 "behavior_habits": [{{"title": "...", "detail": "...", "quote": "..."}}],
 "values": [{{"title": "...", "detail": "...", "quote": "..."}}],
 "worldview": [{{"title": "...", "detail": "...", "quote": "..."}}],
-"life_philosophy": [{{"title": "...", "detail": "...", "quote": "..."}}]}}"""
+"life_philosophy": [{{"title": "...", "detail": "...", "quote": "..."}}],
+"strengths": [{{"title": "...", "detail": "...", "quote": "..."}}],
+"weaknesses": [{{"title": "...", "detail": "...", "quote": "..."}}]}}"""
 
 
 #: 补充重试用——某一类没产出时，只补那一类。
@@ -136,6 +201,10 @@ KIND_RETRY_PROMPT = """上一轮你没有给出「{kind_label}」这一类。
 
 #: 各类在「补写」时的说明（比 :data:`DIMENSION_SPECS` 更具体）。
 KIND_HINTS: dict[str, str] = {
+    "trait": (
+        "他反复表现出来的稳定性格特质：性情、气质、待人态度。"
+        "要写成特质名（「冷静克制」「重情重义」），不是具体动作，也不是价值观。"
+    ),
     "speech_habit": (
         "他怎么说话：措辞、句长、语气、称呼、提问方式、"
         "反驳方式、下结论的方式。要能换一本新书也成立。"
@@ -158,6 +227,14 @@ KIND_HINTS: dict[str, str] = {
     ),
     "life_philosophy": (
         "他怎么对待生活与自身：对时间、耐心、努力、挫折、运气、死亡的态度。"
+    ),
+    "strength": (
+        "他确实具备并在故事里用出来的长处：擅长的本领、可靠的能力、"
+        "把事办成的本事。要举得出具体事例，不是泛泛的夸奖。"
+    ),
+    "weakness": (
+        "他确实存在的局限：弱点、盲区、陋习、会把事情搞砸的倾向。"
+        "要写造成过实际后果的，不是为平衡而编出来的缺点。"
     ),
 }
 

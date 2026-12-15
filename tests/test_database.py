@@ -205,6 +205,29 @@ def test_database_initialize_is_idempotent(db):
     assert db.repo("material").list_materials() == []
 
 
+def test_merged_card_changes_survive_restart(tmp_path):
+    """用户在 detail 页合并写入的改动必须跨进程留在数据库里。"""
+    from digital_person.app.container import build_application
+    from digital_person.app.fixtures import ALL_CARDS
+    from digital_person.core.fs.feature_flags import AppConfig
+
+    db = tmp_path / "merged.db"
+    app = build_application(config=AppConfig(db_path=str(db)))
+    card = next(c for c in ALL_CARDS if c.meta.character_id == "poirot_canon_v1")
+    app.cards.save(card)
+
+    edited = app.cards.get("poirot_canon_v1")
+    edited.core_traits.traits = [edited.core_traits.traits[0].model_copy(
+        update={"name": "合并后新特质"}
+    )]
+    app.cards.update(edited)
+
+    app2 = build_application(config=AppConfig(db_path=str(db)))
+    after = app2.cards.get("poirot_canon_v1")
+    assert after is not None
+    assert after.core_traits.traits[0].name == "合并后新特质"
+
+
 # ── 人物卡落库（BU-03） ─────────────────────────────
 def test_character_cards_are_persisted_in_sqlite(tmp_path):
     """人物卡必须落库——以前只存在内存里，进程一退就没了。"""

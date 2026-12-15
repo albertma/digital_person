@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -72,6 +73,12 @@ def _dotenv_candidates() -> list[Path]:
         candidates.append(Path(__file__).resolve().parents[3] / ".env")
     except IndexError:  # pragma: no cover - 安装形态异常时忽略
         pass
+    # 打包版（Electron / onefile）的 cwd 通常不是项目根，
+    # 源码路径也指向解包临时目录——两处都找不到项目里的 .env。
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / ".env")
+    # 跨安装形态都稳定的用户级位置：打包版把 .env 放这里即可。
+    candidates.append(Path.home() / ".digital_person" / ".env")
     return candidates
 
 
@@ -243,6 +250,8 @@ def _detect_zhipu(
         or os.getenv("GLM_BASE_URL")
         or "https://open.bigmodel.cn/api/paas/v4",
         model=model or os.getenv("ZHIPU_MODEL") or os.getenv("GLM_MODEL") or "glm-5.3",
+        # GLM-5.x 始终思考，禁用思考会被 API 以 400 拒绝（code 1210）
+        thinking="low",
     )
 
 
@@ -289,43 +298,40 @@ def build_real_application(
     base_url: str | None = None,
     api_key: str | None = None,
     config: AppConfig | None = None,
-    seed_fixtures: bool = True,
-) -> tuple[Application, ModelSettings | None]:
-    """装配使用真实模型的应用；未配置密钥时回退到 Mock。
+) -> tuple[Application, ModelSettings]:
+    """装配使用真实模型的应用。
 
-    seed_fixtures=True 时把示例人物卡装入卡库——
-    这样 CLI / Web / 评测三条入口看到的是同一批人物。
+    生产入口**不回退到 Mock、不灌示例卡**：人物卡唯一来源是数据库。
+    示例卡只由 `benchmark --offline` 等显式离线入口调用 `seed_cards()`。
     """
     settings = detect_model_settings(model, base_url, api_key)
+    if settings is None:
+        raise RuntimeError(
+            "未检测到可用的模型 API Key；请设置 MINIMAX_API_KEY / "
+            "ZHIPU_API_KEY 等环境变量，或把 .env 放到 "
+            "~/.digital_person/.env（打包版）后重试。"
+        )
     config = config or AppConfig()
     # 人物库落盘：手工添加的人物与作品必须跨进程存活。
     # 默认写 ~/.digital_person/library.db，可用 DIGITAL_PERSON_DB 覆盖。
     if not config.db_path:
         config.db_path = default_db_path()
 
-    if settings is None:
-        app = build_application(config=config)
-    else:
-        provider = build_provider(settings)
-        config.model_quality = settings.model
-        config.model_fast = settings.model
-        app = build_application(providers={settings.model: provider, settings.provider_name: provider}, config=config)
-
-    if seed_fixtures:
-        seed_cards(app)
+    provider = build_provider(settings)
+    config.model_quality = settings.model
+    config.model_fast = settings.model
+    app = build_application(
+        providers={settings.model: provider, settings.provider_name: provider},
+        config=config,
+    )
     return app, settings
 
 
 def seed_cards(app: Application) -> None:
-    """把示例人物卡装入卡库（幂等）。
+    """把示例人物卡装入卡库——**仅供离线评测显式调用**。
 
-    内置卡**以 fixture 为准**：它们是随程序分发的示例数据，
-    契约演进（比如「经验」从标题变成带正文的结构）之后，
-    库里旧格式的副本要换成新的，否则用户看到的还是旧结构。
-
-    ⚠️ 只动 ALL_CARDS 里的内置卡——
-    用户自己建的卡不在这里，不受影响；
-    它们由 :func:`row_to_card` 的兼容层负责读取。
+    生产入口不得调用：它会用 fixture 覆盖数据库里已经编辑过的卡，
+    表现就是「合并写入后当时能看到，重启又回到旧内容」。
     """
     from digital_person.app.fixtures import ALL_CARDS
 

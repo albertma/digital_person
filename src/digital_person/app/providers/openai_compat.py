@@ -134,6 +134,20 @@ class OpenAICompatProvider(LLMProvider):
                 break
         return messages
 
+    @staticmethod
+    def _strip_think(text: str) -> str:
+        """剥掉模型拼在正文里的 <think> 思维链。"""
+        return re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+
+    @staticmethod
+    def _thinking_payload(mode: str) -> dict[str, str] | None:
+        """思考参数形状：GLM-5.x 用 level，旧接口用 type。"""
+        if mode in ("enabled", "disabled"):
+            return {"type": mode}
+        if mode in ("low", "high", "max"):
+            return {"level": mode}
+        return None
+
     def _thinking_mode(self, request: LLMRequest) -> str:
         """这次调用要不要开思维链。
 
@@ -141,7 +155,9 @@ class OpenAICompatProvider(LLMProvider):
         「机械抽取」关掉（快且稳），「高层归纳」可以打开（想得更细）。
         """
         mode = request.metadata.get("thinking", self.thinking)
-        if mode not in ("disabled", "enabled", "auto"):
+        # 智谱 GLM-5.x 是「始终思考」模型：不能 disabled，
+        # 只能用 low / high / max 这类档位。
+        if mode not in ("disabled", "enabled", "auto", "low", "high", "max"):
             return self.thinking
         return str(mode)
 
@@ -197,8 +213,9 @@ class OpenAICompatProvider(LLMProvider):
             payload["messages"] = self._ensure_json_hint(payload["messages"])
 
         thinking = self._thinking_mode(request)
-        if thinking in ("enabled", "disabled"):
-            payload["thinking"] = {"type": thinking}
+        thinking_payload = self._thinking_payload(thinking)
+        if thinking_payload is not None:
+            payload["thinking"] = thinking_payload
 
         max_tokens = request.max_tokens or self.default_max_tokens
         if max_tokens:
@@ -250,6 +267,9 @@ class OpenAICompatProvider(LLMProvider):
 
         choice = data["choices"][0]
         text = choice["message"].get("content") or ""
+        # MiniMax-M2.7 等模型会把 <think>…</think> 直接拼进 content。
+        # 结构化输出要解析 JSON，思维链混进去会直接失败——先剥掉。
+        text = self._strip_think(text)
         # deepseek-reasoner 会把思维链放在 reasoning_content，正文仍在 content
         usage = data.get("usage") or {}
         prompt_tokens = int(usage.get("prompt_tokens", 0))

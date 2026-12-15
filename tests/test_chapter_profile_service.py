@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from digital_person.app.container import build_application
@@ -57,6 +59,87 @@ async def test_run_produces_chapter_profiles(app):
 
 
 @pytest.mark.asyncio
+async def test_run_writes_character_storyline_in_chapter_order(app):
+    """人物故事线写入 profile_throughline，章号按书中顺序。"""
+    await app.chapter_profile.run("poirot")
+    facts = app.material_store.list_facts("poirot", source_kind="scan")
+    lines = [f for f in facts if f.category == "profile_throughline"]
+    assert lines, [f.category for f in facts]
+    match = re.search(r"（第([^）]*)章）", lines[0].detail)
+    assert match, lines[0].detail
+    chapters = [int(x) for x in re.findall(r"\d+", match.group(1))]
+    assert chapters == sorted(chapters) and chapters, chapters
+
+
+@pytest.mark.asyncio
+async def test_run_keeps_personality_and_behavior_separate(app):
+    """性格与行为习惯是两个维度：前者是特质，后者是可观察的动作。"""
+    await app.chapter_profile.run("poirot")
+    facts = app.material_store.list_facts("poirot", source_kind="scan")
+    categories = {f.category for f in facts}
+    assert {"trait", "behavior_habit"} <= categories, categories
+
+    observations = app.chapter_profile_store.list_observations(
+        "poirot", material_id="m1"
+    )
+    kinds = {o.kind.value for o in observations}
+    assert {"trait", "behavior_habit"} <= kinds, kinds
+
+
+@pytest.mark.asyncio
+async def test_merge_writes_behavior_habits_and_strengths(app):
+    """合并后：行为习惯进 behavior_style，长短处进表格（saved_dimensions）。"""
+    await app.chapter_profile.run("poirot")
+    app.cards.save(app.library.build_card("poirot"))
+    await app.ingestion.merge_preview("poirot")
+    await app.ingestion.merge_apply("poirot")
+
+    saved = app.cards.get("poirot")
+    assert saved.behavior_style.micro_actions, "行为习惯没有写进人物卡"
+
+    detail = app.ingestion.detail("poirot")
+    groups = {g["key"]: g for g in detail["saved_dimensions"]}
+    assert groups["behavior_habit"]["items"]
+    assert groups["strength"]["items"]
+    assert groups["weakness"]["items"]
+    # 同名长短处不能重复（「善于观察」与「善于观察：说明」是同一条）
+    for key in ("strength", "weakness"):
+        names = [i["name"].split("：")[0] for i in groups[key]["items"]]
+        assert len(names) == len(set(names)), names
+
+
+@pytest.mark.asyncio
+async def test_run_writes_strength_and_weakness_facts(app):
+    """长处 / 短处作为独立类别落进 scan 事实，供合并流程消费。"""
+    await app.chapter_profile.run("poirot")
+    facts = app.material_store.list_facts("poirot", source_kind="scan")
+    categories = {f.category for f in facts}
+    assert "strength" in categories, categories
+    assert "weakness" in categories, categories
+    for f in facts:
+        if f.category in ("strength", "weakness"):
+            assert f.title and f.fact_id
+
+
+@pytest.mark.asyncio
+async def test_run_writes_book_synopsis_in_chapter_order(app):
+    """逐章故事脉络要汇总成全书梗概，按章节顺序落 story_synopsis。"""
+    job = await app.chapter_profile.run("poirot")
+    assert job.status == "done", job.error
+
+    facts = app.material_store.list_facts("poirot", source_kind="scan")
+    synopses = [f for f in facts if f.category == "story_synopsis"]
+    assert len(synopses) == 1, [f.category for f in facts]
+    text = synopses[0].detail
+    assert len(text) > 20
+    first = text.find("阿勒颇")
+    second = text.find("托凯琳")
+    assert first >= 0 and second > first, text
+    # 梗概也要带逐字依据
+    assert synopses[0].evidence
+
+
+@pytest.mark.asyncio
 async def test_run_writes_scan_facts(app):
     """聚合结果要落进现有事实通道（source_kind='scan'）。"""
     await app.chapter_profile.run("poirot")
@@ -67,6 +150,25 @@ async def test_run_writes_scan_facts(app):
     # fact_id 是主键：留空会让 N 条结论互相覆盖只剩 1 条（真实踩过）。
     assert all(f.fact_id for f in facts), "fact_id 不能为空"
     assert len({f.fact_id for f in facts}) == len(facts), "fact_id 必须互不相同"
+
+
+@pytest.mark.asyncio
+async def test_facts_written_after_each_chapter(app):
+    """每章解析结束就落聚合事实，不等全书跑完。"""
+    job_id = "profile_incremental"
+    facts_at_chapter: list[int] = []
+
+    def listener(payload: dict) -> None:
+        if payload.get("event") == "scan.chapter_ok":
+            facts_at_chapter.append(
+                len(app.material_store.list_facts("poirot", source_kind="scan"))
+            )
+
+    app.chapter_profile.subscribe(job_id, listener)
+    job = await app.chapter_profile.run("poirot", job_id=job_id)
+    assert job.status == "done", job.error
+    assert len(facts_at_chapter) == 3
+    assert all(n > 0 for n in facts_at_chapter), facts_at_chapter
 
 
 @pytest.mark.asyncio
@@ -82,6 +184,25 @@ async def test_run_reports_coverage(app):
     assert cov.chapters_missed == []
     assert cov.observation_counts
     assert cov.total_scenes > 0
+
+
+@pytest.mark.asyncio
+async def test_run_emits_chapter_progress(app):
+    """逐章事件必须带 index/total，前端才能显示进度与剩余章数。"""
+    job_id = "profile_progress_test"
+    events: list[dict] = []
+    app.chapter_profile.subscribe(job_id, lambda payload: events.append(payload))
+
+    job = await app.chapter_profile.run("poirot", job_id=job_id)
+    assert job.status == "done", job.error
+
+    discovered = [e for e in events if e["event"] == "scan.chapters_discovered"]
+    assert discovered and discovered[0]["chapters_total"] == 3
+
+    done = [e for e in events if e["event"] == "scan.chapter_ok"]
+    assert len(done) == 3
+    assert sorted(e["index"] for e in done) == [1, 2, 3]
+    assert all(e["total"] == 3 for e in done)
 
 
 @pytest.mark.asyncio

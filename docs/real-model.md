@@ -22,7 +22,12 @@ digital-person cards
 digital-person eval  --character holmes_canon_v1
 ```
 
-未配置任何 Key 时自动回退到 **Mock Provider**（离线、确定性），Demo 与测试始终可跑。
+生产入口（CLI / Web / Demo）未配置 Key 时会**直接报错**，
+不再静默回退到 Mock，也不会用示例人物卡覆盖数据库。
+Mock 只保留在测试中；离线评测用 `benchmark --offline` 显式装载示例卡。
+`.env` 查找位置：当前目录、源码项目根、打包可执行文件所在目录，
+以及 `~/.digital_person/.env`。**Electron 打包版请用最后一项**——
+它的当前目录不是项目根。
 
 ---
 
@@ -201,6 +206,11 @@ GLM-5.3 默认先生成思维链。同一批 8000 字抽取任务：
 
 所以 `OpenAICompatProvider` 默认 `thinking="disabled"`，
 单次调用可以用 `metadata["thinking"]` 覆盖。
+
+> **GLM-5.x 例外**：该模型「始终思考」，不支持关闭。
+> 下发 `{"type":"disabled"}` 会被 API 以 400（code 1210）拒绝：
+> 「请使用 low、high 或 max」。智谱分支固定用 `thinking="low"`，
+> `OpenAICompatProvider` 支持 `low / high / max` 三档。
 
 ### 4.8.2 超时太短会引发重试雪崩
 
