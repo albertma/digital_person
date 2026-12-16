@@ -15,20 +15,21 @@
 | [docs/design.md](docs/design.md) | 系统设计：核心概念（人物卡 / 人物运行时 / 故事引擎）、总体架构、Prompt 工程、评测体系、路线图 |
 | [docs/system-analysis-design.md](docs/system-analysis-design.md) | 系统分析与设计：FS / BU / IS 三层模块分解、接口契约、数据流、部署视图 |
 | [docs/code-skeleton.md](docs/code-skeleton.md) | 代码骨架说明：目录结构、依赖规则、实现要点、如何接入真实模型 |
-| [docs/data-model.md](docs/data-model.md) | **数据模型：九张表怎么串起来；分层职责、业务流、迁移、级联删除的取舍** |
+| [docs/data-model.md](docs/data-model.md) | **数据模型：十七张表怎么串起来；分层职责、业务流、迁移、级联删除的取舍** |
 | [docs/long-novel-extraction.md](docs/long-novel-extraction.md) | **长篇小说人物要素抽取：现状实测失效数据、根因分析、场景树→事件账本→分维度归纳的新方法** |
 | [docs/character-scan-design.md](docs/character-scan-design.md) | **深度扫描技术设计：FS-16 / BU-16 / IS-13 分层、五阶段算法、缓存键、REST/SSE 接口、风险清单** |
 | [docs/character-profile-overview.md](docs/character-profile-overview.md) | **人物总纲层（M12）：阶段 ④.5 的设计——总纲 + 因果主线、代码兜底、提示词、落库与运行时注入** |
 | [docs/character-dimension-extraction.md](docs/character-dimension-extraction.md) | **人物要素抽取原理：三观等八个维度怎么从原文归纳出来、两条通道、五道证据关、「0 条」的四种含义** |
 | [docs/chapter-first-extraction-design.md](docs/chapter-first-extraction-design.md) | **人物特性提取重写方案：章节优先架构——数据库设计 / 分层与模块设计 / 提示词 / 校验与聚合规则 / 迁移路线** |
-| [docs/character-relationship-graph.md](docs/character-relationship-graph.md) | **人物关系图谱设计：可回溯的关系时间线——时间模型、状态版本化、两张表、抽取与聚合规则、快照查询、图页面** |
+| [docs/character-relationship-graph.md](docs/character-relationship-graph.md) | **人物关系图谱设计：可回溯的关系时间线——时间模型、状态版本化、三张表（章级观察 / 人物状态 / 书级图谱）、抽取与聚合规则、快照查询、图页面** |
 | [docs/silhouette-library.md](docs/silhouette-library.md) | **剪影库：关系图谱的人物头像——中国古代 / 西式 / 中性 × 男女 × 主人公，选型规则与扩充方法** |
 | [docs/real-model.md](docs/real-model.md) | 真实模型接入指南：Provider 架构、配置、真实模型下踩过的 6 个坑及修复 |
 | [docs/benchmark.md](docs/benchmark.md) | 人物保真度评测体系：评测集自动派生、指标定义、实测基线与调优记录 |
-| [docs/web-ui.md](docs/web-ui.md) | Web 客户端：技术选型实测对比、架构定位、四个页面的实现 |
+| [docs/web-ui.md](docs/web-ui.md) | Web 客户端：技术选型实测对比、架构定位、七个页面的实现 |
 | [docs/electron.md](docs/electron.md) | Electron 桌面客户端：主进程架构、构建流程、跨平台分发、踩过的坑 |
 | [docs/orient-express.md](docs/orient-express.md) | 分章节演绎：东方快车原作九章模板、章节化渲染、真实模型全本实测 |
 | [docs/story-flow.md](docs/story-flow.md) | **引导流程：选人物卡 → 选故事背景 → 按章节演绎；公平线索与导演按各自方法论推进** |
+| [docs/book-story-remix-design.md](docs/book-story-remix-design.md) | **书本故事重演设计（设计稿，尚未实现）：从一本书提取故事梗概 / 全书角色特性 / 导演方案，支持换角重演（如波洛替换福尔摩斯）** |
 | [docs/rebuild-milestones.md](docs/rebuild-milestones.md) | **重新生成前端与 Electron 的里程碑计划：构建环境隔离、产物重建、端到端验收** |
 | [docs/runbook.md](docs/runbook.md) | **运行手册：怎么跑整个系统**（安装、模型配置、全部命令、Web/桌面、故障排查） |
 
@@ -74,7 +75,7 @@ Demo 输出：蒸馏出一张人物卡 → 与福尔摩斯对话 → 福尔摩�
 digital-person ui --port 8000     # 浏览器打开 http://127.0.0.1:8000
 ```
 
-六个页面：**人物卡**（列表 / 档案 / 添加人物 / 删除人物）· **资料库**（上传书籍 / 列表 / 详情）· **对话**（分阶段流式）· **故事演绎**（引导流程：选人物卡 → 选故事背景 → 按章节演绎）· **事件流** · **审核台**（蒸馏产物人工审核）。
+七个页面：**人物卡**（列表 / 档案 / 添加人物 / 删除人物）· **资料库**（上传书籍 / 列表 / 详情）· **对话**（分阶段流式）· **故事演绎**（引导流程：选人物卡 → 选故事背景 → 按章节演绎）· **事件流** · **审核台**（蒸馏产物人工审核）· **模型配置**（只读环境变量说明，不收集密钥）。
 
 ### 前端不写死任何数据
 
@@ -609,7 +610,7 @@ digital-person benchmark --character holmes_canon_v1 --compare --repeat 3
 - ✅ 蒸馏流水线（含人工审核暂停/恢复）
 - ✅ **审核台**（Web 界面）：待审队列 → 看卡与证据 → 通过 / 驳回 / 留意见；回测不达标可再判一次后发布
 - ✅ 事件总线 / 实时流 / 剧本回放 / API 网关
-- ✅ **Web 客户端**：FastAPI + 零构建单页前端，六个页面（对话流式 / 故事演绎 / 人物卡 / 事件流 / 资料库 / 审核台），依赖仅 3.4 MB
+- ✅ **Web 客户端**：FastAPI + 零构建单页前端，七个页面（对话流式 / 故事演绎 / 人物卡 / 事件流 / 资料库 / 审核台 / 模型配置），依赖仅 3.4 MB
 - ✅ 真实模型接入：OpenAI 兼容 + Anthropic Provider、环境变量自动探测、CLI
 - ✅ 人物保真度评测：评测集自动派生、四类用例、十项指标、报告导出、**对照组实验 + 配对 t 检验**
 - ✅ 678 项测试通过（全部离线）

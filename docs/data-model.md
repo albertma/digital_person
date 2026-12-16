@@ -282,7 +282,7 @@ FS-15  core/fs/database/       连接 / 表登记簿 / repo 登记簿 / 跨模�
           ↑ 只有它碰 SQLite 连接
 FS-14  core/fs/material_store/  登记 5 张表 + MaterialRepo（唯一写 SQL 的地方）
           ↑ 只声明「我有哪些表」，不自己建表、不汇总 DDL
-FS-16  core/fs/scan_store/     登记 3 张扫描表 + ScanRepo
+FS-16  core/fs/scan_store/     登记 4 张扫描表 + ScanRepo
           ↑ 场景树 / 出场索引 / 事件账本的生命周期与查询维度都不同于 FS-14
             但共用同一个 Database 与同一条连接
 BU-03  core/bu/character_card/  登记 character_cards 表 + CharacterCardRepo
@@ -467,9 +467,9 @@ POST /api/materials/{material_id}/characters
 
 ---
 
-## 5.5 深度扫描的三张表（FS-16）
+## 5.5 深度扫描的四张表（FS-16）
 
-这三张表是 **M11 深度扫描链路**的落库位置，由 FS-16 单独登记。
+这四张表是 **M11 深度扫描链路**的落库位置，由 FS-16 单独登记。
 
 ### `material_scenes` —— 场景树
 

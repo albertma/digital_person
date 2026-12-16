@@ -317,7 +317,7 @@ npm start -- --dev                     # 开发标记
 
 ```json
 {
-  "tabs": ["对话", "故事演绎", "人物卡", "事件流"],
+  "tabs": ["人物卡", "资料库", "对话", "故事演绎", "事件流", "审核台", "模型配置"],
   "badge": "模型 deepseek-chat · 2 张人物卡",
   "charItems": ["夏洛克·福尔摩斯holmes_canon_v1", "赫尔克里·波洛 Hercule Poirotpoirot_canon_v1"],
   "keyFieldHidden": true,

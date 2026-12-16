@@ -430,7 +430,8 @@ class Relationship(BaseModel):
 
 ## 6. 数据库设计（FS-18）
 
-与 `chapter_observations` → `material_facts` 同构：**原始观察一张表，聚合状态一张表**。
+与 `chapter_observations` → `material_facts` 同构：**原始观察一张表，人物级聚合状态一张表**；
+另有一张 `book_relations` 保存每本书一份、跨扫描主体归并后的书级图谱。
 理由和章级档案一样——原始观察要被重跑整章替换，聚合结果要被 SQL 直接查。
 
 ### 6.1 `chapter_relations`（章级原始观察）
@@ -989,8 +990,8 @@ GET  /api/library/characters/{cid}/scan      ← 已有
 | **未解析人物** | 保留 `name:` 节点，可人工认领；认领不跨书 |
 | **关系方向** | 有向存储；UI 在双向都存在时合并成一条边，两端各标一次 |
 | **一次性互动** | 情感类 ≥2 章门槛；未达门槛进 `weak_relations`，不上主图 |
-| **删除资料** | 外键 `ON DELETE CASCADE`（与 `material_facts` 一致） |
-| **删除人物** | 按 `character_id` 清理两张表（与章级档案同一套删法） |
+| **删除资料** | `relation_store.delete_material(material_id)` 清理 `chapter_relations` / `character_relations` / `book_relations`（无外键级联，由存储层显式删除） |
+| **删除人物** | 按 `character_id` 清理 `chapter_relations` / `character_relations`，并清掉其扫描过书籍的 `book_relations`（下次读取按剩余观察重建） |
 | **旧 `relation` 事件** | 只作补充证据，不建边（见 §1.3） |
 | **跨作品约束** | 图谱按书分泳道，与 `cross_work_constraints` 的语义一致：不同作品的人不进同一张图 |
 
@@ -1045,7 +1046,7 @@ GET  /api/library/characters/{cid}/scan      ← 已有
 
 | 里程碑 | 内容 | 依赖 |
 |---|---|---|
-| **M1** | 契约 `contracts/relation.py`；两张表 + `relation_store`（FS-18） | — |
+| **M1** | 契约 `contracts/relation.py`；`relation_store`（FS-18，后补 `book_relations` 书级图谱） | — |
 | **M2** | 章级提示词 + `relations[]` 输出 + 校验（BU-17 扩展），版本号 +1 | M1 |
 | **M3** | 聚合算法 + 状态区间 + 门槛 + weak 区（BU-18） | M1 |
 | **M4** | `IS-15` 服务：快照查询、图构建、重建聚合、认领 | M2、M3 |
@@ -1081,7 +1082,7 @@ M8 中的「全本实测 + 门槛调优」仍需用真实长篇跑一轮。
 
 | 文档 | 关系 |
 |---|---|
-| 《[数据模型](./data-model.md)》 | `FS-18` 三张表已写入（「十五张表」，含章级档案两张） |
+| 《[数据模型](./data-model.md)》 | `FS-18` 三张表已写入（「十七张表」，含 FS-17 四张、FS-16 四张等） |
 | 《[章节优先提取](./chapter-first-extraction-design.md)》 | 本文是它的**下游扩展**：章节档案多一类 `relations[]`（已落地） |
 | 《[Web 客户端](./web-ui.md)》 | detail 页现为五 Tab（「当前人物关系」+「人物关系图谱」） |
 | 《[深度扫描设计](./character-scan-design.md)》 | 旧链路的 `relation` 事件只作证据，不建边（见 §1.3） |

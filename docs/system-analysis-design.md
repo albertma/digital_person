@@ -33,6 +33,10 @@
 
 ## 2. 模块全景图
 
+> 下图是早期概念全景图；其后新增的章节优先扫描（FS-17 / BU-17 / IS-14）、
+> 人物关系图谱（FS-18 / BU-18）、资料存储与数据库模块（FS-14 / FS-15）等，
+> 当前文件与编号清单以 §3.0 / §4.0 / §5.0 以及 `docs/code-skeleton.md` 为准。
+
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
 │                       集成服务模块（Integration, IS）                     │
@@ -102,6 +106,12 @@
 | FS-09 | `core/fs/observability/` | `observability_base.py`<br>`ObservabilityBase` | `observability.py`<br>`Observability` |
 | FS-10 | `core/fs/content_safety/` | `content_safety_base.py`<br>`ContentSafetyServiceBase` | `content_safety.py`<br>`ContentSafetyService` |
 | FS-11 | `core/fs/feature_flags/` | `feature_flags_base.py`<br>`FeatureFlagsBase` / `AppConfig` | `feature_flags.py`<br>`FeatureFlags` |
+| FS-13 | `core/fs/rag_store/` | `rag_store_base.py`<br>`RagStoreBase` | `rag_store.py`<br>`SqliteRagStore`（人物库存储门面，复用 FS-14 三层） |
+| FS-14 | `core/fs/material_store/` | `material_store_base.py`<br>`MaterialStoreBase` | `material_store.py`<br>`MaterialStore`（资料表 + 迁移） |
+| FS-15 | `core/fs/database/` | `database_base.py`<br>`DatabaseBase` / `ConnectionBase` / `RepoBase` | `database.py`<br>`Database`（连接管理 / 模型登记 / 仓储基类） |
+| FS-16 | `core/fs/scan_store/` | `scan_store_base.py`<br>`ScanStoreBase` | `scan_store.py`<br>`ScanStore`（场景 / 出场 / 事件账本 / 章级摘要） |
+| FS-17 | `core/fs/chapter_profile_store/` | `chapter_profile_store_base.py`<br>`ChapterProfileStoreBase` | `chapter_profile_store.py`<br>`ChapterProfileStore`（章级档案/观察项 + 书级故事摘要流程） |
+| FS-18 | `core/fs/relation_store/` | `relation_store_base.py`<br>`RelationStoreBase` | `relation_store.py`<br>`RelationStore`（章级关系 / 人物状态 / 书级图谱） |
 
 依赖约束：契约层不 import 同一模块的实现层；跨层只 import 对方的契约层；组装只在 `app/container.py`。
 该约束由 `tests/test_architecture.py` 自动校验。
@@ -230,6 +240,13 @@
 | BU-10 | `core/bu/evaluation/` | `evaluation_base.py`<br>`EvaluationServiceBase` / `EvalReport` | `evaluation.py`<br>`EvaluationService` |
 | BU-11 | `core/bu/review/` | `review_base.py`<br>`ReviewServiceBase` | `review.py`<br>`ReviewService` |
 | BU-12 | `core/bu/story_scenario/` | `story_scenario_base.py`<br>`StoryScenarioServiceBase` / `Scenario` | `story_scenario.py`<br>`StoryScenarioService` |
+| BU-13 | `core/bu/character_library/` | `character_library_base.py`<br>`CharacterLibraryServiceBase` | `character_library.py`<br>`CharacterLibraryService`（RAG 抽取 / 故事梗概 / 编译合并人物卡） |
+| BU-14 | `core/bu/material_library/` | `material_library_base.py`<br>`MaterialLibraryServiceBase` | `material_library.py`<br>`MaterialLibraryService`（上传 / 解析 / 切块 / 关联） |
+| BU-17 | `core/bu/chapter_profile/` | `chapter_profile_base.py`<br>`ChapterProfilerBase` / `ProfileAggregatorBase` | `chapter_profile.py`<br>`ChapterProfiler` / `ProfileAggregator`（章节优先抽取与聚合） |
+| BU-18 | `core/bu/relation_graph/` | `relation_graph_base.py`<br>`RelationGraphAggregatorBase` | `relation_graph.py`<br>`RelationGraphAggregator`（关系状态聚合与门槛） |
+
+> `core/bu/character_scan/` 现为扫描共享纯规则工具（场景切分 / 出场索引 / 总纲合成），
+> 其旧事件优先流水线（BU-16）由 FS-16 / IS-13 配套使用。
 
 BU 层只依赖 FS 层的契约层（如 `CharacterCardService(store: StorageBase)`），
 因此换存储、换检索、换观测后端时业务代码零改动。
@@ -351,23 +368,25 @@ IS 层是**用例编排层**，内部差异大且尚未稳定，因此暂不采�
 | 编号 | 代码路径 | 主类 | 职责 |
 |---|---|---|---|
 | IS-01 | `core/integration/pipeline.py` | `DistillationPipeline` | 蒸馏流水线 |
-| IS-04 | `core/integration/pipeline.py` | `ParticipationService` | 四种参与模式与输入路由 |
+| IS-04* | `core/integration/pipeline.py` | `ParticipationService` | 四种参与模式与输入路由 |
 | IS-05 | `core/integration/pipeline.py` | `APIGateway` | 对外统一 REST/Stream 接口 |
 | IS-06 | `core/integration/pipeline.py` | `RealtimeStreamService` | 实时事件流 |
 | IS-07 | `core/integration/pipeline.py` | `SessionOrchestrationService` | 会话生命周期编排 |
 | IS-02 | `core/integration/interaction.py` | `InteractionService` | 单人互动 |
 | IS-03 | `core/integration/story.py` | `StoryImprovisationService` | 故事演绎主循环 |
-| IS-08 | `core/integration/scenario.py` | `ScenarioCatalogService` | 故事背景目录（引导流程第 2 步的案卷列表） |
+| IS-04*/IS-08* | `core/integration/scenario.py` | `ScenarioCatalogService` | 故事背景目录（引导流程第 2 步的案卷列表；代码 docstring 标 IS-04，旧文档标 IS-08） |
 | IS-09 | `core/integration/profile.py` | `CharacterProfileService` | 人物档案整形（人物提取列表 / 人物档案 / 著作详情） |
 | IS-10 | `core/integration/library.py` | `CharacterIngestionService` | 人物入库编排（添加人物 / 作品 / RAG 抽取 / 发布 / 删除） |
 | IS-11 | `core/integration/material.py` | `MaterialManagementService` | 资料管理编排（上传书籍 / 列表 / 详情 / 关联人物） |
 | IS-12 | `core/integration/options.py` | `OptionsService` | 前端选项下发（抽取维度 / 资料类型 / 线索政策 / 章节骨架模板） |
-| IS-13 | `core/integration/scan.py` | `CharacterScanService` | 深度扫描编排（起任务 / 查进度 / SSE / 结果落库） |
-| IS-14 | `core/integration/chapter_profile.py` | `ChapterProfileService` | 章节优先的人物特性提取编排 |
-| IS-15 | `core/integration/review_console.py` | `ReviewConsoleService` | 审核台编排（待审队列 / 看卡 / 通过 / 驳回 / 留意见） |
-| FS-13 | `core/fs/rag_store/rag_store.py` | `SqliteRagStore` | 人物库的 SQLite 持久化 + 向量召回（复用 FS-14 的三层） |
-| FS-14 | `core/fs/material_store/` | `MaterialRepo` / `MaterialStore` | 资料存储：表定义 + 仓储 SQL + 迁移 |
-| FS-15 | `core/fs/database/` | `Database` | **数据库模块**：连接管理 / 模型登记簿 / 仓储基类 / 跨模块事务 |
+| IS-13 | `core/integration/scan.py` | `CharacterScanService` | 事件优先深度扫描编排（后台任务 / SSE / 落库） |
+| IS-14 | `core/integration/chapter_profile.py` | `ChapterProfileService` | 章节优先的人物特性提取编排 + 书级故事摘要/流程 |
+| IS-15* | `core/integration/relations.py` | `RelationGraphService` | 人物关系图谱编排（快照 / 历史 / 重建 / 归一） |
+| IS-15* | `core/integration/review_console.py` | `ReviewConsoleService` | 审核台编排（待审队列 / 看卡 / 通过 / 驳回 / 留意见） |
+| （设计稿） | `core/integration/book_story_remix.py` | 书本故事重演 | 见 `docs/book-story-remix-design.md`（尚未实现） |
+
+> *编号冲突待统一：`scenario.py` 在代码 docstring 标 IS-04、旧表标 IS-08；
+> `relations.py` 与 `review_console.py` 的 docstring 都标了 IS-15。本文保留现状标注，避免文档与代码漂移。
 
 > 同一文件承载多个 IS 编号，是因为它们**共用同一条装配路径**（都是“接到请求 → 调 BU → 返回”）。
 > 待 IS 层接口稳定后，再拆成 `<编号>_base.py` + `<编号>.py` 的 folder 形式。

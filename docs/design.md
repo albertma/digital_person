@@ -1,5 +1,8 @@
 # 数字人物（Digital Person）系统设计文档
 
+> **说明**：本文是产品目标、核心概念与总体架构设计；最新模块清单 / 表清单 / 目录结构分别以
+> `system-analysis-design.md`、`data-model.md`、`code-skeleton.md` 为准。
+>
 > 一句话目标：**从文学作品中"蒸馏"出关键人物，让其在数字世界"活过来"，既能被读者单独互动，也能被投入一个故事中与其他人物共同演绎出新故事。**
 
 ---
@@ -719,7 +722,7 @@ class DirectorDecision(BaseModel):
 | **Phase 4 · 产品化** | 多端、语音、创作工具 | 语音、用户扮演/导演 UI、人物卡市场、合规 | ⬜ 进行中（Web 客户端与审核台已落地，移动端与语音待建） |
 
 **已跑通的完整链路**：`蒸馏 → 单人互动 → 故事演绎`，离线 Mock 与真实模型均可运行。
-CLI 提供 `chat` / `story` / `distill` / `cards` / `eval` / `benchmark` 六个子命令。
+CLI 顶层子命令包括 `chat` / `story` / `distill` / `cards` / `eval` / `benchmark` / `library` / `materials` / `ui`（以 `digital-person --help` 为准）。
 
 ### 7.1 下一步（按优先级）
 
@@ -785,10 +788,11 @@ CLI 提供 `chat` / `story` / `distill` / `cards` / `eval` / `benchmark` 六个�
 
 ---
 
-## 10. 附：已落地的目录结构
+## 10. 附：已落地的目录结构（初版快照）
 
-代码已按第 1.2 节的 FS / BU / IS 三层落地（详细说明见 `docs/code-skeleton.md`，
-模块编号与职责分解见 `docs/system-analysis-design.md`）。
+> 下面是早期落地时的目录快照，**最新目录与新增模块以 `docs/code-skeleton.md` 为准**；
+> 后续新增了章节优先扫描（FS-17 / BU-17 / IS-14）、人物关系图谱（FS-18 / BU-18）、
+> 资料库详情故事摘要等模块。
 
 ```
 digital_person/

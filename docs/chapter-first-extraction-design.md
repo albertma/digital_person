@@ -1,5 +1,9 @@
 # 人物特性提取：章节优先架构设计
 
+> **实现状态：已落地，当前 Web 默认扫描链路（IS-14 / FS-17）。**
+> 后文第 12 节保留的是最初的分步计划清单（勾选框未回填），实际已完成并有回归测试。
+> 后续新增：书级分章摘要 / 总体故事流程（同一 FS-17 存储）与人物关系图谱（FS-18）。
+>
 > 目标：把「提取人物特性」的代码**重新写一遍**，
 > 改成**以章节为单位**的一次性抽取，再跨章聚合。
 >
@@ -1241,7 +1245,7 @@ KIND_TO_CATEGORY = {
 | 4 | **三观跨章合并后过泛** | 「他重视证据」「他相信证据」合并成一句空话 | 合并时取**最具体**的 detail，不拼接；保留每章的原始 detail 作为 evidence |
 | 5 | **限流**：coding 套餐并发额度低 | 429 雪崩（实测踩过） | 并发上限可配；429 单独退避 5/10/20/30 秒 + 尊重 `Retry-After`；超时 300 秒（思考型模型需要） |
 | 6 | **思考型模型的思维链**默认开着 | 单批 441 秒 + 可能被截断成空 | 默认 `thinking=disabled`（24 秒 / 结果完整） |
-| 7 | **迁移期两套链路并存** | 数据不一致、用户困惑 | feature flag 明确；页面上标注当前用的是哪条链路；旧链路的表保留但**不再写入** |
+| 7 | **迁移期两套链路并存** | 数据不一致、用户困惑 | feature flag 明确；页面上标注当前用的是哪条链路；旧事件账本（character_events / chapter_digests）默认不再写入，material_scenes / character_scenes 仍被章节扫描复用 |
 
 ---
 
@@ -1299,5 +1303,5 @@ KIND_TO_CATEGORY = {
 | [character-scan-design.md](character-scan-design.md) | 现有链路的完整设计；本文档是它的**继任者** |
 | [character-dimension-extraction.md](character-dimension-extraction.md) | 现有链路**怎么**抽的（原理说明） |
 | [long-novel-extraction.md](long-novel-extraction.md) | 为什么旧链路不行（失效数据与根因） |
-| [data-model.md](data-model.md) | 全库表清单；本文档新增两张表需同步 |
+| [data-model.md](data-model.md) | 全库表清单（当前十七张表；FS-17 四张：章级档案 / 观察项 / 书级摘要 / 书级流程） |
 | [real-model.md](real-model.md) | 思考型模型的坑（并发、超时、429） |

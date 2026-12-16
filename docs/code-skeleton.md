@@ -35,7 +35,8 @@ Demo 依次演示三条链路：
 | IS-02 | 读者与福尔摩斯一对一对话（返回对白/内心/行动/情绪四元组） |
 | IS-03 | 福尔摩斯 × 波罗 在东方快车上共同破案，产出可回放剧本 |
 
-默认使用 **Mock LLM Provider**（确定性、离线）。接入真实模型只需实现 `LLMProvider` 协议，详见 §6。
+Demo 与单元测试默认使用 **Mock LLM Provider**（确定性、离线）；生产入口（CLI / Web）需配置真实模型 Key，
+接入方式与 Provider 协议见 `docs/real-model.md`。
 
 ---
 
@@ -48,11 +49,13 @@ src/digital_person/
 │   ├── world.py            # 世界状态、线索、事实、故事定义
 │   ├── events.py           # 领域事件（贯穿事件总线与回放）
 │   ├── library.py          # 人物库契约（资料 / 分块 / 事实 / 类别）
-│   ├── scan.py             # 深度扫描契约（场景 / 出场 / 事件 / 覆盖度）
+│   ├── scan.py             # 扫描共享契约（场景 / 出场索引 / 台词）
+│   ├── chapter_profile.py  # 章节优先提取契约（章级档案 / 观察项 / 书级故事）
+│   ├── relation.py         # 人物关系图谱契约（关系观察 / 状态 / 图快照）
 │   └── output.py           # 模块间调用契约（四元组、OOC 判定、导演决策）
 │
 ├── core/
-│   ├── fs/                 # 基础服务模块 FS-01 ~ FS-11
+│   ├── fs/                 # 基础服务模块 FS-01 ~ FS-18
 │   │   ├── llm_gateway/        # FS-01 模型接入/路由/重试/降级/成本
 │   │   ├── orchestration/       # FS-02 工作流引擎（支持 async 节点 + HITL 暂停）
 │   │   ├── vector/             # FS-03 向量检索（RAG）
@@ -66,10 +69,13 @@ src/digital_person/
 │   │   ├── feature_flags/      # FS-11 配置开关
 │   │   ├── database/           # FS-15 数据库模块（连接管理 / 模型登记 / 仓储基类）
 │   │   ├── rag_store/          # FS-13 人物库存储门面（复用 FS-15）
-│   │   └── material_store/     # FS-14 资料存储（表定义 + 仓储 + 迁移）
-│   │                            #   → 表结构详见 docs/data-model.md
+│   │   ├── material_store/     # FS-14 资料存储（表定义 + 仓储 + 迁移）
+│   │   ├── scan_store/         # FS-16 扫描存储（场景 / 出场 / 事件账本 / 章级摘要）
+│   │   ├── chapter_profile_store/ # FS-17 章级档案 + 书级故事摘要/流程
+│   │   └── relation_store/     # FS-18 关系观察 / 人物状态 / 书级关系图谱
+│   │                            #   → 表结构详见 docs/data-model.md（17 张表）
 │   │
-│   ├── bu/                 # 业务单元服务模块 BU-01 ~ BU-16
+│   ├── bu/                 # 业务单元服务模块 BU-01 ~ BU-18
 │   │   ├── corpus/             # BU-01 语料管理
 │   │   ├── distillation/       # BU-02 人物蒸馏
 │   │   ├── character_card/     # BU-03 人物卡管理
@@ -84,20 +90,24 @@ src/digital_person/
 │   │   ├── story_scenario/     # BU-12 故事背景（案卷库：章节骨架引用 / 阵容 / 线索政策）
 │   │   ├── character_library/  # BU-13 人物库（手工录入 + RAG 抽取）
 │   │   ├── material_library/   # BU-14 资料管理（上传书籍 / 切块 / 关联人物）
-│   │   └── character_scan/     # BU-16 深度扫描（五阶段流水线）
-│   │                            #   切分 → 出场索引 → 事件账本 → 归纳 → 覆盖度
+│   │   ├── character_scan/     # 扫描共享工具（场景切分 / 出场索引 / 总纲合成；旧事件链路遗留）
+│   │   ├── chapter_profile/    # BU-17 章节优先抽取（提示词 / 校验 / 聚合 / 总纲 / 书级故事）
+│   │   └── relation_graph/     # BU-18 人物关系图谱聚合（状态区间 / 门槛 / 弱关系）
 │   │
-│   └── integration/        # 集成服务模块 IS-01 ~ IS-13
+│   └── integration/        # 集成服务模块（用例编排）
 │       ├── pipeline.py           # IS-01 蒸馏流水线 / IS-04 参与模式
 │       │                         # IS-05 API 网关 / IS-06 实时流 / IS-07 会话编排
 │       ├── interaction.py        # IS-02 单人互动
 │       ├── story.py              # IS-03 故事演绎主循环
-│       ├── scenario.py           # IS-08 故事背景目录
+│       ├── scenario.py           # 故事背景目录（编号待统一）
 │       ├── profile.py            # IS-09 人物档案整形
 │       ├── library.py            # IS-10 人物入库编排
 │       ├── material.py           # IS-11 资料管理编排
 │       ├── options.py            # IS-12 前端选项下发
-│       └── scan.py              # IS-13 深度扫描编排（后台任务 + SSE 进度）
+│       ├── scan.py               # IS-13 深度扫描编排（后台任务 + SSE 进度）
+│       ├── chapter_profile.py    # IS-14 章节优先提取编排 + 书级故事摘要/流程
+│       ├── relations.py          # IS-15 人物关系图谱编排
+│       └── review_console.py     # 审核台编排
 │
 ├── app/                    # 依赖装配
 │   ├── container.py        # Composition Root：唯一组装模块的地方
@@ -331,17 +341,19 @@ app = build_application(providers=providers)
 
 ```
 tests/
-├── test_contracts.py   # 契约约束：必填维度、知识边界存在性、非法值拒绝
-├── test_fs.py          # 基础服务：JSON 解析、重试降级、记忆检索、向量过滤、事件总线、工作流暂停/恢复
-├── test_bu.py          # 业务单元：Persona 渲染完整性、感知过滤、世界状态事件应用、节拍推进、OOC 判定
-├── test_is.py          # 集成服务：单聊四元组、提示注入拦截、故事双角色登场、剧本渲染、事件发布、蒸馏流水线、API 网关
-├── test_eval.py        # 评测：用例派生、指标计算、报告导出
-├── test_baseline.py    # 对照组：baseline 不泄露人物卡细节、可用用例一致、配对统计、skip 剔除、背诵检测
-├── test_architecture.py# 架构约束：模块目录结构、契约/实现分层、依赖方向、文件名唯一且对应内容
-└── test_regressions.py # 真实模型接入后暴露的缺陷的回归测试（known_to 拆字符、跨作品约束、发言轮转、json hint…）
+├── test_contracts.py / test_fs.py / test_bu.py / test_is.py / test_eval.py / test_baseline.py
+├── test_architecture.py      # 架构约束：模块目录结构、契约/实现分层、依赖方向、文件名规范
+├── test_regressions.py       # 真实模型接入后暴露缺陷的回归测试
+├── test_character_scan.py / test_chapter_profile*.py / test_scan_evaluation.py
+│                             # 事件优先与章节优先提取、契约/存储/聚合/编排、评测下限
+├── test_character_library.py / test_material_library.py / test_review_console.py
+├── test_relation_graph.py / test_relation_api.py  # 人物关系图谱链路与 API 契约
+├── test_director.py / test_story_flow.py         # 章节模板、公平线索、导演调度与故事推进
+├── test_web.py / test_electron.py / frontend_smoke.mjs  # Web API、前端零构建与 Electron 壳
+└── test_docs.py / test_database.py / test_export_profile_db.py
 ```
 
-运行：`pytest -q` → 350 passed（全部离线，不消耗 API 额度）
+运行：`pytest -q` → 678 passed（全部离线，不消耗 API 额度；另由 Node 运行前端冒烟 `tests/frontend_smoke.mjs`）
 
 其中 `test_architecture.py` 把架构约定变成**可执行断言**——目录结构、依赖方向、
 文件名规范一旦被破坏，测试立即失败，而不是等到 code review 才发现。
@@ -350,12 +362,11 @@ tests/
 
 ## 9. 下一步建议
 
-1. **扩充评测集**：把 `tests/` 里的断言升级为「原文 Q&A 回测集」，量化 OOC 率与证据覆盖率。
-2. **前端**：基于 `RealtimeStreamService` 做一个聊天 + 剧本回放界面。
-3. **蒸馏审核台**：把 `BU-11` 的审核意见接到前端，支持人工改写人物卡后 `resume` 流水线。
-4. **长故事记忆压缩**：真实模型下长对话的 token 成本会显著上升，需要摘要与检索策略。
-5. **拆服务**：当蒸馏批处理与在线互动的扩容节奏冲突时，按 `docs/system-analysis-design.md` §9 拆分。
-6. **长篇小说人物要素抽取**：现有「关键词检索 → 直接抽六维」在长文本上数学性地失效
-   （实测只读全书的 1.8%、漏掉 54% 的章节、依据张冠李戴）。
-   新方法见 `docs/long-novel-extraction.md`：
-   场景树 → 出场索引 → 事件账本 → 分维度归纳 → 覆盖度报告。
+1. **跨模型复现与故事级评测**：补齐 Anthropic / OpenAI 对照、因果一致性与伏笔回收评测。
+2. **长故事记忆压缩**：真实模型下长对话的 token 成本会显著上升，需要摘要与检索策略。
+3. **拆服务**：当蒸馏批处理与在线互动的扩容节奏冲突时，按 `docs/system-analysis-design.md` §9 拆分。
+4. **书本故事重演（设计稿）**：见 `docs/book-story-remix-design.md`——
+   从一本书提取故事梗概 / 全书角色特性 / 导演方案，支持换角演绎新故事。
+5. **旧事件链路清理/替换**：默认扫描已是章节优先（`docs/chapter-first-extraction-design.md`），
+   旧链路 `FS-16 / BU-16 / IS-13`（设计见 `docs/long-novel-extraction.md` 与 `docs/character-scan-design.md`）
+   仍保留作回退与对照，后续可评估下线。

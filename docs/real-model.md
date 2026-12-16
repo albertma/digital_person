@@ -35,7 +35,7 @@ Mock 只保留在测试中；离线评测用 `benchmark --offline` 显式装载�
 
 ```
 app/providers/
-├── openai_compat.py     # OpenAI 兼容协议 → DeepSeek / Qwen / Kimi / vLLM / Ollama
+├── openai_compat.py     # OpenAI 兼容协议 → DeepSeek / MiniMax / 智谱 GLM / Qwen / Kimi / vLLM / Ollama
 └── anthropic_provider.py # Anthropic 原生 /v1/messages → Claude
 ```
 
@@ -386,7 +386,7 @@ Provider 退避 3 轮（5/10/20 秒）+ 网关再重试 3 轮，用户等一分�
 ## 7. 测试
 
 ```bash
-pytest -q          # 580 passed（全部离线，不消耗 API 额度）
+pytest -q          # 678 passed（全部离线，不消耗 API 额度）
 ```
 
 离线测试里与真实模型相关的是：

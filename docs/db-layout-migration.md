@@ -1,6 +1,9 @@
 # 数据库层布局收敛：执行记录
 
-状态：**已完成**（2026-12-12）。`pytest` 605 项全绿，改动前后一致。
+状态：**已完成**（2026-12-12）。当时 `pytest` 605 项全绿，改动前后一致。
+> 历史记录：后续新增了 `relation_model.py` / `relation_repo.py`（FS-18，关系图谱三张表）
+> 与书级故事表等，最新表/目录清单见 `docs/data-model.md` 与 `docs/code-skeleton.md`；
+> 当前全量测试数见 `README.md`。
 
 目标：把数据库 model、repository、connection 收敛到同一个目录树，满足
 `AGENTS.md`「后端项目（src 布局）」的约定。原先 connection + model 已在
@@ -16,7 +19,8 @@ src/digital_person/core/fs/database/
 ├── material_model.py  material_repo.py
 ├── scan_model.py      scan_repo.py
 ├── card_model.py      card_repo.py
-└── chapter_profile_model.py  chapter_profile_repo.py
+├── chapter_profile_model.py  chapter_profile_repo.py
+└── relation_model.py  relation_repo.py   （后续 FS-18 新增）
 ```
 
 各 `*_store/` 只剩门面与契约：`<module>_store.py`、`<module>_store_base.py`、

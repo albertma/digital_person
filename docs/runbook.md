@@ -164,14 +164,17 @@ digital-person ui --port 8000
 # 打开 http://127.0.0.1:8000
 ```
 
-四个标签页：
+七个标签页：
 
 | 标签页 | 内容 |
 |---|---|
+| 人物卡 | 列表 / 档案 / 添加 / 删除；详情页可做**深度扫描**、关系图谱与**合并到人物卡** |
+| 资料库 | 上传书籍 / 文章 / 剧本 / 粘贴正文；详情页展示每本书的故事摘要、总体故事流程与关联人物 |
 | 对话 | 选人物 → 分阶段 SSE 流式渲染（内心独白/台词/动作/情绪） |
-| 故事演绎 | 选人物 + 选章节骨架 → 创建 → 推进 → 看事实/线索/剧本 |
-| 人物卡 | 浏览完整人物卡 / 档案 / 添加 / 删除；详情页可做**深度扫描**与**人工确认保存** |
-| 资料库 | 上传书籍 / 文章 / 剧本 / 粘贴正文；与人物卡共享同一份资料 |
+| 故事演绎 | 选人物 → 选故事背景 → 创建 → 按章节推进 → 看事实/线索/剧本 |
+| 事件流 | 订阅领域事件总线，观察对话与故事的内部流转 |
+| 审核台 | 待审队列 → 看人物卡与证据 → 通过 / 驳回 / 留意见 → 发布或退回 |
+| 模型配置 | 只读展示环境变量名 / Base URL / 默认模型 / 额度提示；页面不接收密钥 |
 
 常用参数：
 
@@ -211,6 +214,16 @@ POST /api/library/characters/{id}/publish         发布为人物卡
 POST /api/library/characters/{id}/save-extracted  确认保存抽取结果（不调模型）
 POST /api/library/characters/{id}/merge-preview   合并预览
 POST /api/library/characters/{id}/merge           确认合并写入
+
+# 人物关系图谱
+GET  /api/library/characters/{id}/relations         关系图快照（?material_id=&at_chapter=）
+GET  /api/library/characters/{id}/relations/history 一条关系的完整历史
+POST /api/library/characters/{id}/relations/rebuild 重算关系状态与书级图谱（不调模型）
+
+# 故事背景
+GET  /api/scenarios                                 内置案卷列表（含章节预览）
+GET  /api/scenarios/{scenario_id}                   单个案卷详情
+GET  /api/story/{story_id}/chapters                 章节清单 + 人物对照面板
 
 # 深度扫描（M11）
 POST   /api/library/characters/{id}/scan                启动扫描（后台任务）
@@ -338,7 +351,7 @@ PYTHONPATH=src python3 scripts/run_orient_express.py /tmp/orient_express.md
 
 ```bash
 # 1. 测试
-pytest -q                                    # 193 passed
+pytest -q                                    # 678 passed
 
 # 2. 离线全链路
 digital-person-demo                          # IS-01 → IS-02 → IS-03
@@ -373,7 +386,14 @@ digital-person ui --port 8000 &             # curl http://127.0.0.1:8000/api/hea
 | [docs/design.md](docs/design.md) | 系统设计：人物卡 / 人物运行时 / 故事引擎、Prompt 工程 |
 | [docs/system-analysis-design.md](docs/system-analysis-design.md) | FS / BU / IS 三层分解、接口契约、数据流 |
 | [docs/code-skeleton.md](docs/code-skeleton.md) | 目录结构、依赖规则、实现要点 |
-| [docs/data-model.md](docs/data-model.md) | 数据模型：五张表的职责、分层、业务流与迁移 |
+| [docs/data-model.md](docs/data-model.md) | 数据模型：十七张表的职责、分层、业务流与迁移 |
+| [docs/character-profile-overview.md](docs/character-profile-overview.md) | 人物总纲层：阶段 ④.5 设计、代码兜底与实测 |
+| [docs/character-dimension-extraction.md](docs/character-dimension-extraction.md) | 人物要素抽取原理：两条通道、五道证据关与「0 条」含义 |
+| [docs/chapter-first-extraction-design.md](docs/chapter-first-extraction-design.md) | 章节优先提取架构：默认扫描链路的设计 |
+| [docs/character-relationship-graph.md](docs/character-relationship-graph.md) | 人物关系图谱：时间线、三张表、快照回溯与页面 |
+| [docs/silhouette-library.md](docs/silhouette-library.md) | 关系图谱人物剪影库与选型规则 |
+| [docs/story-flow.md](docs/story-flow.md) | 故事演绎引导流程：公平线索与导演调度 |
+| [docs/book-story-remix-design.md](docs/book-story-remix-design.md) | 书本故事重演设计（设计稿，尚未实现） |
 | [docs/long-novel-extraction.md](docs/long-novel-extraction.md) | 长篇小说人物要素抽取：失效实测与新方法设计 |
 | [docs/real-model.md](docs/real-model.md) | 真实模型接入与踩过的 7 个坑 |
 | [docs/benchmark.md](docs/benchmark.md) | 保真度评测体系、指标定义、实测基线 |
